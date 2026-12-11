@@ -14,8 +14,8 @@ importers:
   docs:
     dependencies:
       ecoku:
-        specifier: 0.6.5
-        version: 0.6.5
+        specifier: 0.6.6
+        version: 0.6.6
     devDependencies:
       vitepress:
         specifier: ^1.6.4
@@ -1020,8 +1020,8 @@ packages:
   devlop@1.1.0:
     resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
 
-  ecoku@0.6.5:
-    resolution: {integrity: sha512-hHcO2/vOETNRnx1E1CTan+YR2tMyejRUCVqtJVPLuXpdrrCpTdwukmEdPqE+g/Px5ALlDluRqfFEkSx9OaQ4Gg==}
+  ecoku@0.6.6:
+    resolution: {integrity: sha512-hluJ0EiSDkUx0lP7ae9kp6VF0n91Jaei+tqw6By18VRVvzDs/5RbufgOBrwyEFvw2oKrgXSHl2RoJG+AfIJE8w==}
     engines: {node: ^20.19.0 || ^22.12.0 || >=24.0.0}
 
   emoji-regex-xs@1.0.0:
@@ -2321,7 +2321,7 @@ snapshots:
     dependencies:
       dequal: 2.0.3
 
-  ecoku@0.6.5: {}
+  ecoku@0.6.6: {}
 
   emoji-regex-xs@1.0.0: {}
 

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "ecoku": "0.6.5"
+    "ecoku": "0.6.6"
   },
   "scripts": {
     "dev": "vitepress dev",
