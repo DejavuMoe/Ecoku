@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// emailMarkPNG is the approved seal (designs/brand/ecoku-mark-email.png): vermilion,
+// emailMarkPNG is the approved seal (ecoku-mark.png): vermilion,
 // 84×84, with transparent strokes so the card shows through in light and dark mail.
 // It travels inside the message and the HTML refers to it by Content-ID. Mail
 // clients drop SVG and data: images, and a remote image would tell this instance
@@ -21,8 +21,8 @@ const (
 	emailMarkSize     = "28"
 )
 
-// Email layout follows designs/admin-moderation/notifications-v7.js. Colors
-// are the comment area v17 / admin v13 paper-and-ink tokens resolved to hex,
+// Email layout follows the approved email notification design v7. Colors are
+// the comment area v17 / admin v13 paper-and-ink tokens resolved to hex,
 // because mail clients support neither CSS variables nor color-mix.
 const (
 	emailPaper    = "#f7f4ee"

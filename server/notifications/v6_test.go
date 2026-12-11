@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -131,13 +130,6 @@ func TestEmailV6RendersSmojiTimeZoneAndDesignTokens(t *testing.T) {
 // The seal travels inside the message: text and HTML alternatives, the HTML
 // related to one inline PNG that it names by Content-ID.
 func TestSMTPPayloadEmbedsTheSealNextToTheHTML(t *testing.T) {
-	design, err := os.ReadFile("../../designs/brand/ecoku-mark-email.png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(design, emailMarkPNG) {
-		t.Fatal("server/notifications/ecoku-mark.png differs from designs/brand/ecoku-mark-email.png")
-	}
 	html := renderEmailDocument(emailDocument{Title: "t", SiteName: "site.example", Label: "新评论", Heading: "h", Footer: "f"})
 	payload, err := buildSMTPPayload("notify@mail.example", "owner@example.test", emailMessage{Subject: "s", Text: "plain", HTML: html})
 	if err != nil {

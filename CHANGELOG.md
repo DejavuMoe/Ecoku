@@ -32,6 +32,7 @@
 - 服务端依赖升级 `golang.org/x/crypto` 0.61.0、`golang.org/x/net` 0.65.0，以及 sonic、quic-go 等间接依赖；govulncheck v1.11.0 未发现漏洞。
 - 前端开发依赖升级 Vite 8.4、Vitest 5.1.2、Svelte 5.60、svelte-check 4.7.9、Playwright 1.65.2。锁文件中的 `ws` 8.23.2、`glob` 14.0.9、`minimatch` 11.0.12 修复 GHSA-37g9-w4hg-h9qr、GHSA-cf2h-pxjq-68xw、GHSA-hqmv-qgp3-jx75 与 GHSA-qxr8-q827-836c；这些包只用于开发与测试，不进入镜像或 npm SDK。
 - 镜像漏洞扫描改用 Trivy 0.77.0；GitHub Actions 更新到各自最新补丁版本并继续固定完整提交 SHA。
+- 仓库移除 HTML 设计原型目录 `designs/` 与本地 Agent 技能目录 `.agents/`（含 `skills-lock.json`），CI 不再审计这些技能自带的 npm 依赖。
 
 ## [0.6.4] - 2026-11-26
 

@@ -2,14 +2,14 @@
 
 面向实现与 Agent 的边界说明，不进入 VitePress 站点导航。公开运维文档见 `docs/self-hosting/`。
 
-> 状态：P0～P4 历史阶段已验收；评论区 index-v18、管理端 index-v16、服务端邮件 v7 与 Telegram v6 通知模板均已批准实施。
+> 状态：P0～P4 历史阶段已验收；评论区与管理端 v20 设计、服务端邮件 v7 与 Telegram v6 通知模板均已实施。HTML 设计原型已从仓库移除，只在 Git 历史中。
 > 历史验收记录只描述当时版本，不约束当前直接发布模型。
 - 评论区、管理后台与通知的时间统一按可选的 `TZ` 环境变量显示；新部署可在 Compose `environment` 中设置，旧实例迁移期仍可从 `ecoku.env` 读取。
 - 管理后台不提供全局快捷键或快捷键提示；保留按钮、表单、列表输入与下拉菜单的基本键盘操作。
 
 ## 评论体验
 
-- `designs/plain-thread-comments/index-v17.html` 是评论区当前已批准的设计基线（纸与墨）；更早版本仅保留为历史原型。预览里的故障、交互和 Pre-clearance 开关不得进入生产 SDK。默认 `--ecoku-*` token 以零优先级 `:where()` 声明，宿主在 `.ecoku-comments` 上的同名声明必然生效；颜色继续回退读取 PaperMod 同名变量。`auto` 不声明 `color-scheme`，继承宿主明暗，只有强制 `light` / `dark` 才声明。身份字段是横线填写栏：标签 13px 次要色，输入 15px 主色，聚焦时底线加深为主色；根评论与回复正文输入与已发布正文同为 15px、正文色、1.75 行高，直接写在发表卡片上，不嵌套输入框；触屏设备输入不小于 16px。悬停只改变文字颜色（实心主按钮只略微变淡），博主标志、链接悬停与表单错误使用强调色。`[+]` 与 `[-]` 等宽完整显示（3ch），且其字号/字体不得被宿主 `font: inherit` 覆盖。Turnstile 宿主槽不超过 300px，不覆盖 Cloudflare iframe 内部样式；Cap 保留官方 260×58px、25px 复选框和状态图标，外框圆角与颜色跟随 Ecoku token（默认 6px），字体继承宿主。接入外壳不显示「正在加载评论…」，保留加载失败重试与「评论服务尚未配置」。
+- 评论区使用纸与墨视觉（v17 token），以当前 SDK 为准。默认 `--ecoku-*` token 以零优先级 `:where()` 声明，宿主在 `.ecoku-comments` 上的同名声明必然生效；颜色继续回退读取 PaperMod 同名变量。`auto` 不声明 `color-scheme`，继承宿主明暗，只有强制 `light` / `dark` 才声明。身份字段是横线填写栏：标签 13px 次要色，输入 15px 主色，聚焦时底线加深为主色；根评论与回复正文输入与已发布正文同为 15px、正文色、1.75 行高，直接写在发表卡片上，不嵌套输入框；触屏设备输入不小于 16px。悬停只改变文字颜色（实心主按钮只略微变淡），博主标志、链接悬停与表单错误使用强调色。`[+]` 与 `[-]` 等宽完整显示（3ch），且其字号/字体不得被宿主 `font: inherit` 覆盖。Turnstile 宿主槽不超过 300px，不覆盖 Cloudflare iframe 内部样式；Cap 保留官方 260×58px、25px 复选框和状态图标，外框圆角与颜色跟随 Ecoku token（默认 6px），字体继承宿主。接入外壳不显示「正在加载评论…」，保留加载失败重试与「评论服务尚未配置」。
 - 评论正文永久按纯文本处理；不解释 HTML 或 Markdown。
 - MVP 不提供头像、赞踩、反应或富文本工具。
 - 回复采用多层线程语义。新回复最多 16 层后代（根为 0），服务端在提交事务内有界检查祖先，拒绝第 17 层并返回 422；评论区不为第 16 层评论显示回复入口，收到 422 时显示专门的层级上限提示。已有深链和导入数据不自动截断或删除。
@@ -19,7 +19,7 @@
 
 ## 浏览器 SDK 与生产评论界面
 
-- P3 的生产评论界面以 `designs/plain-thread-comments` 已批准原型为视觉与交互基线；
+- 生产评论界面以当前 SDK 的视觉与交互为基线；
   不继承 Blog、PaperMod 或 Twikoo 文件映射。
 - 嵌入方必须显式提供容器、`serverURL`、`siteId` 和页面 `pageKey`；SDK 不猜测页面 key。
   `pageKey` 必须是站内相对路径，不能是绝对 URL 或带 host 的引用；服务端提交会拒绝，通知原文链接也不会离开站点 host。
@@ -86,7 +86,7 @@
   评论搜索、墓碑删除和无后代墓碑的彻底删除。评论搜索只在当前站点、当前状态内进行，按昵称、私有邮箱、网站、正文、文章标题、
   页面 key 与 `#编号` 匹配，多个词须全部命中；墓碑已清除访客信息，只能按文章标题、页面 key 与编号查找。搜索词只作为列表请求参数发送，不写入后台页面地址或浏览器存储；页面地址的 hash 只记录视图、站点、评论状态、页码与排序，不含搜索词、凭据或表单内容；访问日志只记录路由模板，不含搜索词。不提供审核队列、用户管理、RBAC、Count 或站点密钥管理界面。
   另有实例级「安全」页，以三态单选配置关闭、Turnstile 或 Cap；Turnstile 保存 Sitekey/Secret，Cap 保存 HTTPS 实例地址、Site key/Secret。停服恢复命令只写入自托管文档，不在管理界面展示。
-- 管理端以 `designs/admin-moderation/index-v19.html` 为登录、评论管理、站点管理、通知设置与安全的当前已批准基线，发送模板以 `designs/admin-moderation/email-notification-v7.html`、`telegram-notification-v6.html` 为准；通知模板只供服务端投递时渲染，管理端不展示模板预览，也不公开模板静态页面。邮件页眉的「區」印章是编译进服务端的 PNG（与 `designs/brand/ecoku-mark-email.png` 一致），以 `multipart/related` 内嵌附件（Content-ID `ecoku-mark`）随邮件发送；邮件不得引用远程图片、SVG 或 data URI 作为标志，图片 `alt` 为空，字标 Ecoku 保留为文字。浏览器管理员凭据仅通过 host-only HttpOnly Cookie 保存（Path=/api/admin、SameSite=Strict，生产 Secure，明确允许的回环 HTTP 开发 Origin 除外），不进入登录 JSON、JavaScript、localStorage、sessionStorage 或 URL。刷新及关闭重开恢复有效会话，恢复接口不续期。登录与 Cookie 写操作要求明确的管理端白名单 Origin；安全 GET 可无 Origin。退出只有服务端撤销成功或已失效才清空界面，失败保留会话并提示重试。
+- 管理端的登录、评论管理、站点管理、通知设置与安全以当前管理端实现为基线，发送模板以 `server/notifications/` 的邮件 v7 与 Telegram v6 渲染为准；通知模板只供服务端投递时渲染，管理端不展示模板预览，也不公开模板静态页面。邮件页眉的「區」印章是编译进服务端的 PNG（`server/notifications/ecoku-mark.png`，84×84），以 `multipart/related` 内嵌附件（Content-ID `ecoku-mark`）随邮件发送；邮件不得引用远程图片、SVG 或 data URI 作为标志，图片 `alt` 为空，字标 Ecoku 保留为文字。浏览器管理员凭据仅通过 host-only HttpOnly Cookie 保存（Path=/api/admin、SameSite=Strict，生产 Secure，明确允许的回环 HTTP 开发 Origin 除外），不进入登录 JSON、JavaScript、localStorage、sessionStorage 或 URL。刷新及关闭重开恢复有效会话，恢复接口不续期。登录与 Cookie 写操作要求明确的管理端白名单 Origin；安全 GET 可无 Origin。退出只有服务端撤销成功或已失效才清空界面，失败保留会话并提示重试。
 - 管理端配色默认 `auto`，跟随系统 `prefers-color-scheme`；浅色与深色的纸张、表面与正文 token 与评论区 v17 默认值逐值对齐。不提供主题切换器，也不把配色写入本地存储。界面字体使用系统 CJK 与英文无衬线字体栈（`-apple-system`、`Segoe UI`、`PingFang SC`、`Microsoft YaHei`、`Noto Sans CJK SC` 等），不加载网络字体。评论区前端继续 inherit 宿主字体。
 - 站点、通知和安全表单使用带边框的输入框，窄屏标签在输入框上方；登录卡片保留行式字段。允许来源、通知收件人和 Telegram 接收目标逐项编辑：每项一个输入框，Enter 进入下一项而不提交表单，空项按退格删除，粘贴多行或逗号分隔内容自动拆分；离开该项或保存时才提示该项错误，来源缺协议或带路径时提供一键修正，重复项保存时合并；空项不算修改，来源最多 32 项，开启的通知渠道至少一项。有修改时显示保存栏，离开页面、切换站点、浏览器后退或前进以及退出前确认放弃修改；保存期间继续输入的修改在保存完成后保留；设置已被其他会话更新（409）时提供载入最新版本或继续编辑，不自动覆盖；刷新或关闭页面使用浏览器的未保存修改确认。邮件和 Telegram 分别校验、分别保存，未成功保存的草稿保留。评论删除在对应评论旁确认，确认目标 ID 不随选中评论改变。
 - 管理端是「评论管理」而非审核队列；已发布评论和公开墓碑使用

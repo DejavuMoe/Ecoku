@@ -5,10 +5,10 @@
 - 实现以当前源码为准；产品/安全/隐私以 `docs/internal/constraints.md` 为准；面向操作者的部署与接入以
   VitePress 源文为准（默认简体中文：`docs/guide/`、`docs/self-hosting/`、`docs/admin/`、`docs/integration/`、`docs/reference/`）。
   `docs/progress/` 只是历史验收，不约束当前实现，也不进入文档站点。
-- 评论区基线 `designs/plain-thread-comments/index-v19.html`；管理端登录、评论管理、站点管理、
-  通知设置与安全以 `designs/admin-moderation/index-v19.html` 为准（评论区 v17 纸墨 token、系统 CJK/英文字体栈），
-  服务端通知模板以 `designs/admin-moderation/email-notification-v7.html`、`telegram-notification-v6.html` 为准（`notifications-v7.js`、`notifications-v6.js` 为参考渲染）。生产管理端不得展示通知判定预览或通知模板预览。
-- 边界不清时先查源码和上述文档，再集中向用户确认。不要把原型 mock、测试文案或设计标注带进生产。
+- 评论区与管理端界面以当前 `packages/client/`、`packages/admin/` 为准（评论区 v17 纸墨 token、系统 CJK/英文字体栈）；
+  服务端通知模板以 `server/notifications/` 的渲染与测试为准。仓库不再保存 HTML 设计原型，历史原型只在 Git 历史中。
+  生产管理端不得展示通知判定预览或通知模板预览。
+- 边界不清时先查源码和上述文档，再集中向用户确认。不要把测试 mock 或测试文案带进生产。
 - 文档站点在 `docs/`（VitePress，pnpm workspace 包 `ecoku-docs`）。本地预览 `pnpm docs:dev`。
   本地开发见 `docs/contribute/local-dev.md`，文档站点自身的发布见 `docs/contribute/docs-deploy.md`。
   `docs/internal/`、`docs/progress/`、`docs/contribute/` 不进入站点。
@@ -36,7 +36,7 @@
 - 写之前先核对源码：默认值、上限、状态码、字段名、报错文案以代码为准，不从旧文档或原型照搬。
   不确定的行为不写，或写明“取决于…”；不要为显得完整补写未经证实的细节。
 - 文风：先说读者要做什么、会看到什么，再讲原理；不用营销形容词、emoji 和“强大、极致、无缝、完美”之类空话；
-  同一件事只在一处详写，其他页面链接过去。本地若有 `.agents/skills/chinese-writing/`（已 gitignore），改写中文文档时按它执行。
+  同一件事只在一处详写，其他页面链接过去。
 - 升级说明页统一结构：发布日期 / schema / 镜像 → 变更 → 兼容性 → 升级 → 回滚；通用步骤链接 `upgrade#steps`，
   不在每页重复整段脚本。发版时同时更新 `upgrade.md` 的版本列表，把上一版本加进 `shared.ts` 的 `versions` 数组，并把三个 locale 配置 `copy` 中的 `versionCurrent` 改为新版本（侧边栏「最新」标记与导航版本号随之移动）。
 - 公开部署从 v0.3.0 开始。v0.2.9 及更早升级页仅归档 tag、变更及升级事项，并标注「内测版本，请勿使用」，不提供旧镜像安装／降级步骤；历史归档集中折叠展示。本次归档整理可改历史升级页，不修改已发布 CHANGELOG 和迁移源码。
@@ -55,8 +55,8 @@
 
 ## 仓库与发布
 
-- 运行时：`server/`、`packages/client/`、`packages/admin/`。`designs/`、`examples/`、
-  `docs/progress/`、`docs/internal/` 不进镜像。
+- 运行时：`server/`、`packages/client/`、`packages/admin/`。`examples/`、`docs/progress/`、
+  `docs/internal/` 不进镜像。
 - 根 `VERSION` 是容器版本的唯一文本来源（一行、无 `v`）。它不进入 Go / `pnpm` 日常构建，
   SDK 的 `packages/client/package.json` 版本须与它一致，admin 的 package 版本保持独立。
 - 发版提交必须同步五项：`VERSION`、根 `package.json` 与 `packages/client/package.json` 的 `version`、`compose.yaml` 的
@@ -92,14 +92,13 @@ Run these steps in order. Stop and report at any failure. Never move, recreate o
 
 ## UI
 
-- 评论区、管理后台等应用界面：除下述恢复性修复外，先改已批准原型 → 用户明确批准 → 再改生产代码。不要自行提升未批准的原型版本。
-- 恢复性 UI 修复：核对既有已批准设计后，仅恢复该设计且不改变布局意图、功能或交互流程的修复可直接实施，无需再次等待原型审批；按需同步已批准原型及对应测试。
-  新设计或改变布局意图、功能、交互流程的改动仍须先经原型审批；不能确认属于恢复性修复时，沿用正常审批流程。
-- 恢复性修复仍须验证受影响的实际交互，包括与改动相关的键盘、指针、焦点、滚动和响应式表现。静态检查或构建通过不能替代交互验证；
-  若受环境限制未完成，应明确报告未验证范围，不宣称修复效果已确认。
-- **项目文档不适用 `prototype-first-ui`**。范围包括 README、`docs/` 文档内容，以及 VitePress 文档站的主题、配色、字体、样式、布局、导航和文档组件。
-  直接修改对应源码，通过 `pnpm docs:dev` 提供实际文档站的本地预览，再根据用户意见调整；不要求先制作 HTML 原型、登记原型审批或等待原型批准。
-  现有文档原型不构成实施门禁。本条优先于技能中的原型流程；源码核对、多语言同步和发布授权等其他约定仍然适用。
+- 评论区、管理后台等应用界面以当前生产代码和 `docs/internal/constraints.md` 为基线，不再制作或维护 HTML 原型。
+- 新设计，或改变布局意图、功能、交互流程的改动：先向用户说明方案并取得明确同意，再改生产代码；需要看效果时在本地开发环境
+  （`docs/contribute/local-dev.md`）预览实际界面，再根据用户意见调整。只修复缺陷、不改变上述意图的改动可直接实施。
+- UI 改动须验证受影响的实际交互，包括与改动相关的键盘、指针、焦点、滚动和响应式表现。静态检查或构建通过不能替代交互验证；
+  若受环境限制未完成，应明确报告未验证范围，不宣称效果已确认。
+- 项目文档（README、`docs/` 文档内容，以及 VitePress 文档站的主题、配色、字体、样式、布局、导航和文档组件）直接修改对应源码，
+  通过 `pnpm docs:dev` 提供实际文档站的本地预览，再根据用户意见调整。源码核对、多语言同步和发布授权等其他约定仍然适用。
 
 ## 验证
 
@@ -113,7 +112,7 @@ Woodpecker 只在 `master` push 时独立构建并发布文档，不依赖 GitHu
 
 | 改动 | 本地 |
 | --- | --- |
-| 已批准原型 | 对应 `designs/**/*.test.mjs` |
+| 应用界面 | 本地开发环境中验证受影响的实际交互 |
 | 发版五项 | 核对 `VERSION`、根与 client `package.json`、`compose.yaml` image、`CHANGELOG` 一致 |
 | 改迁移 | 补 fixture（写测试，不是本地跑 `go test`） |
 | 文档发布脚本 | shell 语法检查与隔离临时目录发布验证，不触碰 `/var/www` |

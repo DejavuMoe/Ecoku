@@ -32,12 +32,9 @@ jobs:
         with:
           node-version: 26.15.0
           package-manager-cache: false
-      # Include build/docs, optional dependencies and standalone design tools.
+      # Include build/docs and optional dependencies.
       - name: Audit JavaScript dependencies
-        run: |
-          pnpm audit --audit-level=low
-          npm --prefix .agents/skills/baoyu-design/agents/gen-pptx audit --audit-level=low
-          npm --prefix .agents/skills/baoyu-design/agents/gen-video audit --audit-level=low
+        run: pnpm audit --audit-level=low
 
   frontend:
     name: ${{ matrix.target }}
