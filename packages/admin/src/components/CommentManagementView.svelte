@@ -478,52 +478,6 @@
           <span class="visually-hidden">评论管理：</span><span class="num">{store.total}</span>
           <span>{commentCountNoun(store.total, store.status === 'deleted', Boolean(store.resultQuery))}</span>
         </h1>
-        {#if store.selectedSite}<div class="head-tools">
-            <div
-              bind:this={sortPicker}
-              onkeydown={sortKeydown}
-              onfocusout={sortFocusout}
-              onpointerdown={(event) => {
-                if (sortMenu?.contains(event.target as Node)) pressInSortMenu = true
-              }}
-              role="presentation"
-              class="menu-anchor"
-            >
-              <button
-                bind:this={sortTrigger}
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded={sortOpen}
-                aria-label={`评论排序：${store.sort === 'newest' ? '最新在前' : '最早在前'}`}
-                aria-disabled={busy ? 'true' : undefined}
-                onclick={toggleSortMenu}
-                class="quiet-trigger"
-                >{store.sort === 'newest' ? '最新在前' : '最早在前'}<AdminIcon name="chevron" class="chevron" /></button
-              >{#if sortOpen}<div bind:this={sortMenu} role="listbox" tabindex="-1" aria-label="评论排序" class="menu menu-end">
-                  {#each sortOrders as order, index (order)}<button
-                      type="button"
-                      role="option"
-                      aria-selected={store.sort === order}
-                      tabindex={index === sortActive ? 0 : -1}
-                      onclick={() => {
-                        chooseSort(order)
-                      }}
-                      class="menu-option">{order === 'newest' ? '最新在前' : '最早在前'}</button
-                    >{/each}
-                </div>{/if}
-            </div>
-            <button
-              type="button"
-              aria-label="刷新评论"
-              title="刷新评论"
-              aria-disabled={busy ? 'true' : undefined}
-              onclick={() => {
-                if (!busy) store.loadComments(true)
-              }}
-              class={['icon-button', { 'is-spinning': store.queueBusy && slow }]}
-              ><AdminIcon name="refresh" /></button
-            >
-          </div>{/if}
       </div>
       {#if store.selectedSite}<div class="filter-row">
           <div role="tablist" aria-label="评论状态" onkeydown={tabKeydown} tabindex="-1" class="tabs">
@@ -557,38 +511,86 @@
             <span class="count">{store.counts.deleted}</span></button
             >
           </div>
-          <form
-            role="search"
-            aria-label="搜索评论"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void applySearch(searchDraft)
-            }}
-            class={['search', { 'is-active': Boolean(store.resultQuery) }]}
-          >
-            <AdminIcon name="search" class="search-icon" /><input
-              bind:this={searchInput}
-              bind:value={searchDraft}
-              type="search"
-              name="q"
-              maxlength={COMMENT_SEARCH_MAX}
-              autocomplete="off"
-              spellcheck="false"
-              enterkeyhint="search"
+          <div class="list-tools">
+            <form
+              role="search"
               aria-label="搜索评论"
-              placeholder={store.status === 'deleted' ? '按文章标题、页面 key 或 #编号搜索' : '搜索昵称、邮箱、正文或页面'}
-              oninput={searchInputChanged}
-              oncompositionend={scheduleSearch}
-              onkeydown={searchKeydown}
-              class="input search-input"
-            />{#if searchDraft}<button
+              onsubmit={(event) => {
+                event.preventDefault()
+                void applySearch(searchDraft)
+              }}
+              class={['search', { 'is-active': Boolean(store.resultQuery) }]}
+            >
+              <AdminIcon name="search" class="search-icon" /><input
+                bind:this={searchInput}
+                bind:value={searchDraft}
+                type="search"
+                name="q"
+                maxlength={COMMENT_SEARCH_MAX}
+                autocomplete="off"
+                spellcheck="false"
+                enterkeyhint="search"
+                aria-label="搜索评论"
+                placeholder={store.status === 'deleted' ? '按文章标题、页面 key 或 #编号搜索' : '搜索昵称、邮箱、正文或页面'}
+                oninput={searchInputChanged}
+                oncompositionend={scheduleSearch}
+                onkeydown={searchKeydown}
+                class="input search-input"
+              />{#if searchDraft}<button
+                  type="button"
+                  aria-label="清除搜索"
+                  title="清除搜索"
+                  onclick={clearSearch}
+                  class="search-clear"><AdminIcon name="close" /></button
+                >{/if}
+            </form>
+            <div class="head-tools">
+              <div
+                bind:this={sortPicker}
+                onkeydown={sortKeydown}
+                onfocusout={sortFocusout}
+                onpointerdown={(event) => {
+                  if (sortMenu?.contains(event.target as Node)) pressInSortMenu = true
+                }}
+                role="presentation"
+                class="menu-anchor"
+              >
+                <button
+                  bind:this={sortTrigger}
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={sortOpen}
+                  aria-label={`评论排序：${store.sort === 'newest' ? '最新在前' : '最早在前'}`}
+                  aria-disabled={busy ? 'true' : undefined}
+                  onclick={toggleSortMenu}
+                  class="quiet-trigger"
+                  >{store.sort === 'newest' ? '最新在前' : '最早在前'}<AdminIcon name="chevron" class="chevron" /></button
+                >{#if sortOpen}<div bind:this={sortMenu} role="listbox" tabindex="-1" aria-label="评论排序" class="menu menu-end">
+                    {#each sortOrders as order, index (order)}<button
+                        type="button"
+                        role="option"
+                        aria-selected={store.sort === order}
+                        tabindex={index === sortActive ? 0 : -1}
+                        onclick={() => {
+                          chooseSort(order)
+                        }}
+                        class="menu-option">{order === 'newest' ? '最新在前' : '最早在前'}</button
+                      >{/each}
+                  </div>{/if}
+              </div>
+              <button
                 type="button"
-                aria-label="清除搜索"
-                title="清除搜索"
-                onclick={clearSearch}
-                class="search-clear"><AdminIcon name="close" /></button
-              >{/if}
-          </form>
+                aria-label="刷新评论"
+                title="刷新评论"
+                aria-disabled={busy ? 'true' : undefined}
+                onclick={() => {
+                  if (!busy) store.loadComments(true)
+                }}
+                class={['icon-button', { 'is-spinning': store.queueBusy && slow }]}
+                ><AdminIcon name="refresh" /></button
+              >
+            </div>
+          </div>
         </div>{/if}
     </div>
   </header>

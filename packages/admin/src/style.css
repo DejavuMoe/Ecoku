@@ -351,10 +351,12 @@ cap-widget.admin-cap-widget {
 .tab-sep, .pager-sep { width: 1px; height: 12px; flex: 0 0 auto; background: var(--line); }
 .tab-sep { margin: 0 14px; }
 
-/* The status tabs and the search share one row; the search sits at the right edge of the column. */
+/* The status tabs and the list tools share one row: search, sort and refresh sit together at the
+   right edge, so the sort menu opens over the list rather than over the search. */
 .filter-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin-top: 12px; }
 .filter-row .tabs { margin-top: 0; }
-.search { position: relative; flex: 0 1 264px; min-width: 0; }
+.list-tools { display: flex; min-width: 0; flex: 1 1 320px; align-items: center; justify-content: flex-end; gap: 14px; }
+.search { position: relative; flex: 0 1 264px; min-width: 120px; }
 .search-input { --search-h: 32px; height: var(--search-h); padding: 0 32px 0 31px; font-size: 13.5px; }
 .search-input::-webkit-search-cancel-button, .search-input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .search-icon { position: absolute; top: 50%; left: 10px; width: 14px; height: 14px; color: var(--muted); transform: translateY(-50%); pointer-events: none; transition: color 0.15s ease; }
@@ -594,7 +596,8 @@ body:has(.savebar-dock) .toast { bottom: calc(var(--savebar-bottom) + 66px); }
   .site-trigger, .site-static { margin: -5px -8px; }
   .site-menu { width: min(300px, calc(100vw - 32px)); }
   .page-title { font-size: 20px; }
-  .search { flex-basis: 100%; }
+  .list-tools { flex-basis: 100%; }
+  .list-tools .search { flex: 1 1 auto; }
 
   /* One full-bleed bar per day, ruled above and below; the inset rule between days would double it.
      When stuck, its top rule tucks under the masthead's. */

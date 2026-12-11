@@ -138,3 +138,13 @@ it('keeps a dollar sign in echoed text literal', () => {
     expect(root.textContent).toBe("No published comments match “$& $1 $'”")
   } finally { stop() }
 })
+
+it('names the sort button with the order it shows', () => {
+  setAdminLocale('en')
+  expect(translateAdminText('评论排序：最新在前')).toBe('Comment order: Newest first')
+  expect(translateAdminText('评论排序：最早在前')).toBe('Comment order: Oldest first')
+  setAdminLocale('zh-Hant')
+  expect(translateAdminText('评论排序：最新在前')).toBe('評論排序：最新在前')
+  setAdminLocale('zh-CN')
+  expect(translateAdminText('评论排序：最早在前')).toBe('评论排序：最早在前')
+})

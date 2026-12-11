@@ -205,6 +205,9 @@ export function translateAdminText(source: string): string {
   }
   match = source.match(/^找到 (\d+) 条匹配的评论$/)
   if (match) return adminLocale.value === 'en' ? `Found ${match[1]} matching comment${match[1] === '1' ? '' : 's'}` : adminLocale.value === 'zh-Hant' ? `找到 ${match[1]} 則符合的評論` : source
+  // The sort button's accessible name carries the order it shows.
+  match = source.match(/^评论排序：(最新在前|最早在前)$/)
+  if (match) return adminLocale.value === 'en' ? `Comment order: ${translateAdminText(match[1]!)}` : adminLocale.value === 'zh-Hant' ? `評論排序：${translateAdminText(match[1]!)}` : source
   match = source.match(/^查看原评论 #(.+)$/)
   if (match) return adminLocale.value === 'en' ? `View original comment #${match[1]}` : adminLocale.value === 'zh-Hant' ? `查看原評論 #${match[1]}` : source
   match = source.match(/^回复 (.+)$/)
