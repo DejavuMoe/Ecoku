@@ -125,9 +125,9 @@ function checkRelease(source, scanner) {
   assert.doesNotMatch(source, /^(?:defaults:|    defaults:|        shell:)/m, 'Do not override the fail-fast workflow shell')
   // Guard the scanner's security contracts, not its housekeeping implementation.
   assert.match(scanner, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/)
-  assert.match(scanner, /^version=0\.75\.0$/m)
-  assert.match(scanner, /^  amd64\) archive_arch=64bit; checksum=c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f ;;$/m)
-  assert.match(scanner, /^  arm64\) archive_arch=ARM64; checksum=a1ee9f6ffb7d112b64ff726a2a0717c21175c1114361391f4a132956751a13b3 ;;$/m)
+  assert.match(scanner, /^version=0\.77\.0$/m)
+  assert.match(scanner, /^  amd64\) archive_arch=64bit; checksum=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;$/m)
+  assert.match(scanner, /^  arm64\) archive_arch=ARM64; checksum=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;$/m)
   assert.match(scanner, /^\[\[ "\$image" =~ @sha256:\[a-f0-9\]\{64\}\$ \]\]$/m)
   assert.match(scanner, /^\[\[ \$\(docker image inspect --format '\{\{\.Architecture\}\}' "\$image"\) == "\$arch" \]\]$/m)
   const checksum = scanner.search(/^printf '%s  %s\\n' "\$checksum" "\$scratch\/trivy.tar.gz" \| sha256sum --check --strict$/m)
@@ -164,9 +164,9 @@ for (const [before, after] of [
 ]) assert.throws(() => checkRelease(release.replace(before, after), scan))
 for (const [before, after] of [
   ['set -euo pipefail', 'set +e'],
-  ['version=0.75.0', 'version=latest'],
-  ['checksum=c6e65a', 'checksum=06e65a'],
-  ['checksum=a1ee9f', 'checksum=01ee9f'],
+  ['version=0.77.0', 'version=latest'],
+  ['checksum=c9504e', 'checksum=09504e'],
+  ['checksum=fd74c0', 'checksum=0d74c0'],
   ['@sha256:[a-f0-9]{64}$', ':latest$'],
   ['== "$arch"', '== amd64'],
   ['sha256sum --check --strict', 'true'],

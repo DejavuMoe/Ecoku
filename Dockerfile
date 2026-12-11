@@ -1,12 +1,12 @@
-# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG ECOKU_VERSION=development
 ARG ECOKU_REVISION=unknown
 ARG ECOKU_SOURCE=""
 
-FROM --platform=$BUILDPLATFORM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS frontend-deps
+FROM --platform=$BUILDPLATFORM node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS frontend-deps
 WORKDIR /src
-RUN npm install --global pnpm@11.28.9
+RUN npm install --global pnpm@11.29.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/admin/package.json packages/admin/package.json
 COPY packages/client/package.json packages/client/package.json
@@ -20,7 +20,7 @@ FROM frontend-deps AS admin-build
 COPY packages/admin packages/admin
 RUN pnpm --dir packages/admin build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS server-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS server-build
 ARG TARGETOS
 ARG TARGETARCH
 ARG ECOKU_VERSION
@@ -34,7 +34,7 @@ RUN --mount=type=cache,id=ecoku-go-build,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X ecoku-server/buildinfo.version=${ECOKU_VERSION}" -o /out/ecoku-server .
 RUN mkdir -p /out/data && chown 10001:10001 /out/data && chmod 0750 /out/data
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931 AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
 ARG ECOKU_VERSION
 ARG ECOKU_REVISION
 ARG ECOKU_SOURCE

@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 服务端 `modernc.org/sqlite` 升级至 v1.64.0，`modernc.org/libc` 恢复为该驱动要求的精确版本 v1.80.1（此前被升到 v1.81.0）。驱动要求两者严格配对；数据库 schema（v12）与数据文件格式不变，无需迁移。
+
+### 构建与发布
+
+- 工具链升级至 Go 1.27.5、Node.js 26.15.0（LTS）与 pnpm 11.29.1（含上游安全修复）。镜像构建阶段改用 Alpine 3.25，Dockerfile 语法前端升级到 1.29，distroless 运行镜像更新到当前 digest。
+- 服务端依赖升级 `golang.org/x/crypto` 0.61.0、`golang.org/x/net` 0.65.0，以及 sonic、quic-go 等间接依赖；govulncheck v1.11.0 未发现漏洞。
+- 前端开发依赖升级 Vite 8.4、Vitest 5.1.2、Svelte 5.60、svelte-check 4.7.9、Playwright 1.65.2。锁文件中的 `ws` 8.23.2、`glob` 14.0.9、`minimatch` 11.0.12 修复 GHSA-37g9-w4hg-h9qr、GHSA-cf2h-pxjq-68xw、GHSA-hqmv-qgp3-jx75 与 GHSA-qxr8-q827-836c；这些包只用于开发与测试，不进入镜像或 npm SDK。
+- 镜像漏洞扫描改用 Trivy 0.77.0；GitHub Actions 更新到各自最新补丁版本并继续固定完整提交 SHA。
+
 ## [0.6.4] - 2026-11-26
 
 ### 新增

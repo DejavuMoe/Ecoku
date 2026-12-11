@@ -1,6 +1,6 @@
 # Project toolchain pins. App/container version stays in VERSION.
 
 [tools]
-go = "1.27.4"
-node = "26.13.1"
-pnpm = "11.28.9"
+go = "1.27.5"
+node = "26.15.0"
+pnpm = "11.29.1"

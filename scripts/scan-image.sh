@@ -4,10 +4,10 @@ set -euo pipefail
 image=${1:?usage: scan-image.sh IMAGE ARCH REPORT_DIR}
 arch=${2:?missing architecture}
 report_dir=${3:?missing report directory}
-version=0.75.0
+version=0.77.0
 case "$arch" in
-  amd64) archive_arch=64bit; checksum=c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f ;;
-  arm64) archive_arch=ARM64; checksum=a1ee9f6ffb7d112b64ff726a2a0717c21175c1114361391f4a132956751a13b3 ;;
+  amd64) archive_arch=64bit; checksum=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
+  arm64) archive_arch=ARM64; checksum=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;
   *) echo 'Unsupported scanner architecture' >&2; exit 64 ;;
 esac
 [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]]

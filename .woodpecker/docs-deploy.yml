@@ -10,7 +10,7 @@ when:
 
 steps:
   - name: build-docs
-    image: node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+    image: node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
     environment:
       pnpm_config_verify_deps_before_run: "false"
       # The 2 GiB runner's default Node heap is too small for VitePress bundling.
@@ -18,14 +18,14 @@ steps:
     commands:
       - apk add --no-cache coreutils git util-linux
       - sh scripts/test-publish-docs.sh
-      - npm install --global pnpm@11.28.9
+      - npm install --global pnpm@11.29.1
       # A just-published SDK tarball can 404 on some registry edges for a few minutes.
       - pnpm --filter ./docs... --fail-if-no-match install --frozen-lockfile --prefer-offline || (echo 'retrying docs install in 60s' && sleep 60 && pnpm --filter ./docs... --fail-if-no-match install --frozen-lockfile --prefer-offline) || (echo 'retrying docs install in 120s' && sleep 120 && pnpm --filter ./docs... --fail-if-no-match install --frozen-lockfile --prefer-offline)
       - pnpm docs:build
       - sh scripts/verify-docs-output.sh docs/.vitepress/dist
 
   - name: publish-docs
-    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     volumes:
       - /var/www/ecoku.zsh.moe:/deploy
     commands:
