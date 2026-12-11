@@ -101,6 +101,10 @@ a { color: inherit; }
 h1, h2, h3, p, dl, dd, figure, blockquote { margin: 0; }
 /* Short notes in narrow columns: keep a lone character or punctuation mark off the last line. */
 p { text-wrap: pretty; }
+/* Headings that wrap break into even lines. */
+h1, h2, h3, .confirm-title { text-wrap: balance; }
+/* While the discard dialog is open the page behind it does not scroll. */
+html.is-scroll-locked { overflow: hidden; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -123,37 +127,42 @@ code { padding: 1px 5px; border-radius: var(--radius-sm); color: var(--ink-soft)
 
 /* ---------- controls ---------- */
 .button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: transparent; font-size: 13px; font-weight: 500; letter-spacing: 0.04em; line-height: 1; white-space: nowrap; transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease; }
-.button:hover:not(:disabled) { border-color: var(--ink); }
+.button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ink); }
 .button-primary { padding: 0 16px; border-color: var(--ink); color: var(--paper); background: var(--ink); }
-.button-primary:hover:not(:disabled) { opacity: 0.86; }
+.button-primary:hover:not(:disabled, [aria-disabled="true"]) { opacity: 0.86; }
 .button-quiet { padding: 0 10px; border-color: transparent; color: var(--muted); }
-.button-quiet:hover:not(:disabled) { border-color: transparent; color: var(--ink); }
+.button-quiet:hover:not(:disabled, [aria-disabled="true"]) { border-color: transparent; color: var(--ink); }
 .button-danger { border-color: var(--danger); color: var(--surface); background: var(--danger); }
-.button-danger:hover:not(:disabled) { border-color: var(--danger); opacity: 0.88; }
+.button-danger:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--danger); opacity: 0.88; }
 .button-block { width: 100%; min-height: 40px; font-size: 14px; }
 .button:disabled { opacity: 0.38; }
+/* A control waiting on its own request is aria-disabled rather than disabled, so keyboard focus stays on it.
+   It looks the same as a disabled one and ignores presses until the answer arrives. */
+[aria-disabled="true"] { cursor: not-allowed; }
+.button[aria-disabled="true"] { opacity: 0.38; }
 
 .button-small { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
 .button .icon { width: 14px; height: 14px; }
 
 /* Quiet links: text actions. The underline appears on hover and focus only; links inside prose keep theirs. */
 .quiet-link { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0; border: 0; color: var(--muted); background: transparent; font-size: 13px; letter-spacing: 0.04em; text-decoration: underline; text-decoration-color: transparent; text-decoration-thickness: 1px; text-underline-offset: 0.3em; white-space: nowrap; transition: color 0.15s ease, text-decoration-color 0.15s ease; }
-.quiet-link:hover:not(:disabled), .quiet-link:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
-.quiet-link:disabled { opacity: 0.4; }
-.quiet-link.is-danger:hover:not(:disabled), .quiet-link.is-danger:focus-visible { color: var(--danger); }
+.quiet-link:hover:not(:disabled, [aria-disabled="true"]), .quiet-link:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
+.quiet-link:disabled, .quiet-link[aria-disabled="true"] { opacity: 0.4; }
+.quiet-link.is-danger:hover:not(:disabled, [aria-disabled="true"]), .quiet-link.is-danger:focus-visible { color: var(--danger); }
 .help a { color: var(--ink-soft); text-decoration-color: var(--line); text-underline-offset: 0.25em; }
 .help a:hover { color: var(--accent); text-decoration-color: currentColor; }
 
 .icon-button { display: inline-grid; width: 32px; height: 32px; place-items: center; padding: 0; border: 0; border-radius: var(--radius); color: var(--muted); background: transparent; transition: color 0.15s ease; }
-.icon-button:hover:not(:disabled) { color: var(--ink); }
-.icon-button:disabled { opacity: 0.4; }
+.icon-button:hover:not(:disabled, [aria-disabled="true"]) { color: var(--ink); }
+.icon-button:disabled, .icon-button[aria-disabled="true"] { opacity: 0.4; }
 .icon-button.is-spinning .icon { animation: spin 0.9s linear infinite; }
 
 .quiet-trigger { display: inline-flex; height: 32px; align-items: center; gap: 6px; padding: 0 2px; border: 0; color: var(--muted); background: transparent; font-size: 13px; letter-spacing: 0.04em; white-space: nowrap; transition: color 0.15s ease; }
-.quiet-trigger:hover, .quiet-trigger[aria-expanded="true"] { color: var(--ink); }
+.quiet-trigger:hover:not([aria-disabled="true"]), .quiet-trigger[aria-expanded="true"] { color: var(--ink); }
+.quiet-trigger[aria-disabled="true"] { opacity: 0.4; }
 
 .menu-anchor { position: relative; }
-.menu { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; display: grid; gap: 2px; min-width: 124px; padding: 4px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); animation: menu-in 0.14s ease; }
+.menu { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; display: grid; gap: 2px; min-width: 124px; padding: 4px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); animation: menu-in 0.14s ease; overscroll-behavior: contain; }
 .menu-end { right: 0; left: auto; }
 .menu-option { display: flex; min-height: 32px; align-items: center; gap: 8px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); color: var(--muted); background: transparent; font-size: 13px; letter-spacing: 0.04em; text-align: left; white-space: nowrap; }
 .menu-option:hover, .menu-option:focus-visible { color: var(--ink); background: var(--wash); outline: 0; }
@@ -164,10 +173,16 @@ code { padding: 1px 5px; border-radius: var(--radius-sm); color: var(--ink-soft)
 .notice-error { border-color: var(--danger-line); color: var(--danger); background: var(--danger-bg); }
 .notice-warn { border-color: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); background: var(--warn-bg); }
 .notice .button { margin-left: auto; min-height: 28px; padding: 0 10px; font-size: 12px; }
+/* A notice that offers two ways on (a save conflict) keeps them together at its right edge and wraps when narrow. */
+.notice:has(.notice-actions) { flex-wrap: wrap; align-items: center; }
+.notice-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.notice-actions .button { margin-left: 0; }
+.notice .button-quiet { color: inherit; }
 .inline-error { color: var(--danger); font-size: 12.5px; white-space: nowrap; }
 
 /* ---------- sign-in sheets: the comment surface's ruled identity row ---------- */
-.rule { display: grid; min-width: 0; grid-template-columns: var(--label-w) minmax(0, 1fr); align-items: baseline; column-gap: var(--label-gap); border-bottom: 1px solid var(--line); transition: border-color 0.15s ease; }
+/* The label column is at least --label-w wide and grows for a longer label (English, zh-Hant). */
+.rule { display: grid; min-width: 0; grid-template-columns: minmax(var(--label-w), max-content) minmax(0, 1fr); align-items: baseline; column-gap: var(--label-gap); border-bottom: 1px solid var(--line); transition: border-color 0.15s ease; }
 .rule:focus-within { border-bottom-color: var(--ink); }
 .rule-label { color: var(--muted); font-size: 13px; letter-spacing: 0.04em; line-height: var(--row); white-space: nowrap; }
 .rule input { width: 100%; min-width: 0; height: var(--row); padding: 0; border: 0; border-radius: 0; outline: 0; color: var(--ink); background: transparent; font-size: 15px; }
@@ -175,8 +190,10 @@ code { padding: 1px 5px; border-radius: var(--radius-sm); color: var(--ink-soft)
 
 /* ---------- settings: a label in the gutter, a boxed control beside it ---------- */
 .field { display: grid; min-width: 0; gap: 4px; }
-.setting { display: grid; min-width: 0; grid-template-columns: var(--label-w) minmax(0, 1fr); align-items: center; column-gap: var(--label-gap); }
+/* A longer label widens its own column (up to 14em, then wraps) instead of drawing over the control. */
+.setting { display: grid; min-width: 0; grid-template-columns: minmax(var(--label-w), max-content) minmax(0, 1fr); align-items: center; column-gap: var(--label-gap); }
 .setting-label { color: var(--muted); font-size: 13px; letter-spacing: 0.04em; line-height: 20px; white-space: nowrap; }
+.setting > .setting-label { max-width: 14em; white-space: normal; overflow-wrap: break-word; }
 .setting-top { align-items: start; }
 .setting-top > .setting-label { padding-top: calc((var(--control) - 20px) / 2); }
 
@@ -314,6 +331,8 @@ cap-widget.admin-cap-widget {
 .title-row { display: flex; min-height: 32px; align-items: center; justify-content: space-between; gap: 16px; }
 .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.01em; line-height: 32px; }
 .page-title .num { font-variant-numeric: tabular-nums; }
+/* After a save or discard removes the save bar, focus moves to the title; it lands below the sticky masthead. */
+.page-title { scroll-margin-top: calc(var(--masthead) + 24px); }
 .page-lede { margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .head-tools { display: flex; align-items: center; gap: 10px; }
 .scope { color: var(--muted); font-size: 12.5px; letter-spacing: 0.08em; line-height: 22px; }
@@ -324,7 +343,8 @@ cap-widget.admin-cap-widget {
 .tab-label { display: inline-grid; }
 .tab-label::after { height: 0; overflow: hidden; font-weight: 600; visibility: hidden; content: attr(data-label); }
 .tab .count { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
-.tab:hover { color: var(--ink); }
+.tab:hover:not([aria-disabled="true"]) { color: var(--ink); }
+.tab[aria-disabled="true"] { opacity: 0.4; }
 .tab[aria-selected="true"] { color: var(--ink); }
 .tab[aria-selected="true"] .tab-label { font-weight: 600; }
 /* Dividers are drawn, not typed: a full-width bar glyph sits on the baseline and never centres. */
@@ -347,13 +367,14 @@ cap-widget.admin-cap-widget {
 .site-switch { position: relative; }
 .site-trigger, .site-static { display: grid; max-width: 100%; margin: -5px -8px; padding: 5px 8px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; }
 .site-trigger { transition: background-color 0.15s ease; }
-.site-trigger:hover:not(:disabled), .site-trigger[aria-expanded="true"] { background: var(--wash); }
+.site-trigger:hover:not(:disabled, [aria-disabled="true"]), .site-trigger[aria-expanded="true"] { background: var(--wash); }
+.site-trigger[aria-disabled="true"] { opacity: 0.6; }
 .site-name { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 22px; }
 .site-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-name .chevron { color: var(--muted); }
 .site-id { overflow: hidden; color: var(--muted); font-family: var(--mono); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .site-static.is-draft .site-name { font-style: italic; font-weight: 500; }
-.site-menu { position: absolute; z-index: 30; top: calc(100% + 10px); left: -8px; display: grid; width: 280px; max-height: 360px; overflow-y: auto; gap: 2px; padding: 4px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); animation: menu-in 0.14s ease; }
+.site-menu { position: absolute; z-index: 30; top: calc(100% + 10px); left: -8px; display: grid; width: 280px; max-height: 360px; overflow-y: auto; overscroll-behavior: contain; gap: 2px; padding: 4px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); animation: menu-in 0.14s ease; }
 .site-option { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 1px 8px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; }
 .site-option:hover, .site-option:focus-visible { background: var(--wash); outline: 0; }
 .site-option strong { overflow: hidden; font-size: 13.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -394,6 +415,9 @@ a.entry-quote:hover { border-left-color: var(--accent); }
 a.entry-quote:hover .quote-ref { color: var(--accent); }
 
 .entry-copy { margin-top: 6px; color: var(--ink-soft); font-size: 15px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+/* A body longer than twelve lines is cut at twelve with a text button to open it; a search shows every body whole. */
+.entry-copy.is-clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
+.entry-more { margin-top: 4px; }
 .entry-foot { display: flex; min-width: 0; align-items: baseline; gap: 8px 20px; margin-top: 10px; color: var(--muted); font-size: 12.5px; line-height: 20px; }
 .entry-page { display: flex; min-width: 0; flex: 1 1 auto; align-items: baseline; gap: 8px; }
 /* Trim the blank half of the opening 《 so the title starts on the text edge (fonts without halt keep it). */
@@ -415,15 +439,23 @@ a.entry-quote:hover .quote-ref { color: var(--accent); }
 .confirm-title { color: var(--ink); font-size: 14px; font-weight: 600; letter-spacing: 0.02em; line-height: 22px; }
 .confirm-text { color: var(--muted); font-size: 13px; line-height: 1.65; }
 .confirm-actions { display: flex; align-items: center; gap: 8px; }
+/* A delete that did not go through keeps its sheet open, with the reason across the top. */
+.entry-confirm .confirm-error { grid-column: 1 / -1; margin-top: 0; }
 .entry .notice { margin-top: 12px; }
 
 .feed-state { padding: 36px 0 44px; }
 .feed-empty { color: var(--muted); font-size: 15px; line-height: 1.75; white-space: pre-line; }
 .feed-empty .quiet-link { margin-left: 8px; font-size: 14px; }
-/* While a search is on its way the current results stay in place, dimmed; a quick answer never flickers. */
+/* While a load is on its way (search, paging, status, sorting, refresh) the current results stay in place,
+   dimmed; a quick answer never flickers. */
 .feed.is-pending { opacity: 0.55; transition: opacity 0.15s ease 0.12s; }
+/* A page change brings the start of the list back under the masthead. */
+.feed { scroll-margin-top: calc(var(--masthead) + 12px); }
 .feed-hint { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .search-empty .quiet-link { margin-top: 10px; font-size: 14px; }
+/* When the other status has matches, a way across sits before 「清除搜索」 on the same line. */
+.search-empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 12px; }
+.search-empty-actions .quiet-link { margin-top: 0; }
 /* A find is marked like a highlighter stroke: tinted ground, the text's own colour, no padding so nothing moves. */
 mark.hit { padding: 0; border-radius: 2px; color: inherit; background: var(--hit); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .service-error { padding: 18px 20px; border: 1px solid var(--line-soft); border-radius: var(--radius); color: var(--ink-soft); background: var(--surface); }
@@ -440,8 +472,8 @@ mark.hit { padding: 0; border-radius: 2px; color: inherit; background: var(--hit
 .feed-foot { align-items: center; padding: 22px 0 64px; }
 .pager { display: flex; min-height: 48px; align-items: center; justify-content: center; gap: 12px; color: var(--muted); font-size: 13px; }
 .pager-button { min-height: 34px; padding: 0 4px; border: 0; color: inherit; background: transparent; letter-spacing: 0.04em; transition: color 0.15s ease; }
-.pager-button:not(:disabled):hover { color: var(--accent); }
-.pager-button:disabled { opacity: 0.4; }
+.pager-button:not(:disabled, [aria-disabled="true"]):hover { color: var(--accent); }
+.pager-button:disabled, .pager-button[aria-disabled="true"] { opacity: 0.4; }
 .pager-status { min-width: 40px; color: var(--ink); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 
 /* ---------- settings documents ---------- */
@@ -462,6 +494,17 @@ mark.hit { padding: 0; border-radius: 2px; color: inherit; background: var(--hit
 .feedback .icon { width: 14px; height: 14px; }
 .feedback.is-success { color: var(--success); }
 .feedback.is-failure { color: var(--danger); }
+.feedback.is-pending { color: var(--muted); }
+
+/* A settings page that is still being read shows one quiet line (after a short wait) and no default values;
+   one that could not be read uses the comment list's error box. */
+.settings-state { padding: 18px 0 96px; }
+.settings-wait { color: var(--muted); font-size: 13px; letter-spacing: 0.02em; line-height: 1.7; }
+
+/* The session warning sits under the masthead in the main column, a calm tinted line. */
+.session-banner { padding-top: 16px; }
+.session-banner .notice { align-items: center; }
+.session-banner ~ .main .page-head { padding-top: 28px; }
 
 .specimen { display: flex; width: max-content; max-width: calc(100% - var(--label-w) - var(--label-gap)); flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin: 6px 0 2px calc(var(--label-w) + var(--label-gap)); padding: 8px 14px; border-radius: var(--radius-sm); background: var(--wash); }
 .specimen-label { margin-right: 8px; color: var(--muted); font-size: 12px; letter-spacing: 0.04em; }
@@ -495,8 +538,10 @@ mark.hit { padding: 0; border-radius: 2px; color: inherit; background: var(--hit
 .app-foot-text .mono { font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .savebar-dock { position: fixed; z-index: 60; right: 0; bottom: var(--savebar-bottom); left: 0; pointer-events: none; }
-.savebar { display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 18px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); pointer-events: auto; animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.savebar-status { display: flex; min-width: 0; align-items: center; gap: 10px; color: var(--ink-soft); font-size: 13px; letter-spacing: 0.02em; }
+/* Concentric corners: the bar's radius is the button radius plus the padding around the buttons. */
+.savebar { --savebar-pad: 8px; display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 12px; padding: var(--savebar-pad) var(--savebar-pad) var(--savebar-pad) 18px; border: 1px solid var(--line-soft); border-radius: calc(var(--radius) + var(--savebar-pad)); background: var(--surface); box-shadow: var(--shadow); pointer-events: auto; animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* The count of fixes changes as fields are corrected; tabular figures keep the line from twitching. */
+.savebar-status { display: flex; min-width: 0; align-items: center; gap: 10px; color: var(--ink-soft); font-size: 13px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .savebar-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); }
 .savebar.is-error .savebar-status { color: var(--danger); }
 .savebar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
@@ -560,7 +605,8 @@ body:has(.savebar-dock) .toast { bottom: calc(var(--savebar-bottom) + 66px); }
   .entry-head { gap: 12px; }
   .entry-foot { flex-wrap: wrap; }
   .entry-page { flex-basis: 100%; }
-  .entry-actions { margin-left: auto; }
+  /* The actions wrap from the right instead of running past a narrow screen (English labels at 360px). */
+  .entry-actions { min-width: 0; max-width: 100%; flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; margin-left: auto; }
   .entry-confirm { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px; }
   .confirm-actions .button { flex: 1 1 0; min-height: 40px; }
   .feed-foot { padding: 12px 0 28px; }
@@ -607,6 +653,27 @@ body:has(.savebar-dock) .toast { bottom: calc(var(--savebar-bottom) + 66px); }
   .entry-actions .quiet-link { min-height: 32px; }
   .search-input { --search-h: 40px; }
   .search-clear { width: 32px; height: 32px; }
+
+  /* Small controls keep their drawn size but take presses across at least 44×44px. Stacked items get
+     enough gap that neighbouring touch areas never overlap. */
+  .quiet-link, .pager-button, .tab, .menu-option, .site-option, .icon-button, .row-fix, .list-add { position: relative; }
+  .row-remove::before, .quiet-link::before, .pager-button::before, .tab::before, .menu-option::before, .site-option::before,
+  .search-clear::before, .icon-button::before, .row-fix::before, .list-add::before {
+    position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); content: ""; transform: translate(-50%, -50%);
+  }
+  .menu { gap: 12px; }
+  .list-rows { gap: 8px; }
+}
+
+/* In forced-colours mode tinted grounds disappear, so search hits are outlined and underlined, and the
+   radio dots are drawn in system colours. */
+@media (forced-colors: active) {
+  mark.hit { outline: 1px solid CanvasText; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.15em; }
+  .options span::before, .option-mark { border-color: CanvasText; background: Canvas; forced-color-adjust: none; }
+  .options input:checked + span::before, .choice-card:has(input:checked) .option-mark { background: CanvasText; box-shadow: inset 0 0 0 3px Canvas; }
+  .choice-card:has(input:checked) { outline: 2px solid Highlight; outline-offset: -1px; }
+  .savebar-dot { background: CanvasText; forced-color-adjust: none; }
+  [aria-disabled="true"] { color: GrayText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

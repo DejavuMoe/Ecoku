@@ -13,7 +13,13 @@ The admin console is at `https://ecoku.example.com/admin/`. It has a single admi
 | Notifications | Whole instance | [Email and Telegram](./notifications) |
 | Security | Whole instance | [CAPTCHA](./captcha) |
 
-With several sites, click the site name at the top left to switch. After you sign in, the session lasts 8 hours; when it expires, sign in again.
+With several sites, click the site name at the top left to switch. In the open site menu, use the arrow keys, or type the start of a site name or ID to jump to it.
+
+The address bar keeps the current page and site, and for comments the tab, page number and sort order (never the search text). Reloading, or going back and forward in the browser, returns to the same place; with unsaved changes you are asked first.
+
+After you sign in, the session lasts 8 hours. Ten minutes before it ends, a notice at the top shows the time left, with **Save now** when there are unsaved changes. When it expires, sign in again.
+
+If the same settings were saved from another tab or device, saving here shows **These settings were changed elsewhere.** **Load latest version** discards your changes on this page and reads the latest settings; **Keep editing** keeps them, but you need to load the latest version before you can save.
 
 ::: details Can't sign in?
 - You must open the admin console over HTTPS (except on `localhost` and `127.0.0.1`).

@@ -54,9 +54,16 @@ export function itemIssue(kind: ListKind, raw: string): ItemIssue | null {
   return kind === 'email' ? emailIssue(value) : telegramIssue(value)
 }
 
-// The value the server stores, used to spot duplicates and to build the saved list.
-function itemKey(kind: ListKind, value: string): string {
+// The value the server stores: an origin is normalized, anything else is kept as typed (trimmed).
+function itemValue(kind: ListKind, value: string): string {
   return kind === 'origin' ? new URL(value).origin : value
+}
+
+// When two items are the same. Recipients compare without case: Owner@Example.com and owner@example.com
+// are one recipient, and the first spelling is kept.
+function itemKey(kind: ListKind, value: string): string {
+  const stored = itemValue(kind, value)
+  return kind === 'email' ? stored.toLowerCase() : stored
 }
 
 // The issue for one item in context: its own problem, or a note that an earlier item already has it.
@@ -74,10 +81,20 @@ export function invalidItemCount(kind: ListKind, values: readonly string[]): num
   return values.filter((value) => itemIssue(kind, value)).length
 }
 
-// The list to save: trimmed, normalized and without duplicates. Call only after invalidItemCount is zero.
+// The list to save: trimmed, normalized and without duplicates (the first spelling wins).
+// Call only after invalidItemCount is zero.
 export function normalizeItems(kind: ListKind, values: readonly string[]): string[] {
-  const items = values.map((value) => value.trim()).filter(Boolean).map((value) => itemKey(kind, value))
-  return [...new Set(items)]
+  const seen = new Set<string>()
+  const items: string[] = []
+  for (const raw of values) {
+    const value = raw.trim()
+    if (!value) continue
+    const key = itemKey(kind, value)
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push(itemValue(kind, value))
+  }
+  return items
 }
 
 // One pasted block may hold several items: one per line, or separated by commas, semicolons or spaces.

@@ -61,9 +61,15 @@ describe('browser runtime privacy boundary', () => {
     }
     const defaults = block(':where(.ecoku-comments)')
     expect(defaults).toContain('--ecoku-theme: var(--theme,')
-    for (const token of ['--ecoku-accent', '--ecoku-danger', '--ecoku-focus', '--ecoku-radius', '--ecoku-radius-sm', '--ecoku-shadow', '--ecoku-font-mono', '--ecoku-font-size', '--ecoku-font-size-small', '--ecoku-font-size-title']) {
+    for (const token of ['--ecoku-accent', '--ecoku-danger', '--ecoku-focus', '--ecoku-radius', '--ecoku-radius-sm', '--ecoku-shadow', '--ecoku-font-mono', '--ecoku-font-size', '--ecoku-font-size-small']) {
       expect(defaults).toContain(`${token}:`)
     }
+    // Width-dependent sizes default through private tokens, so the narrow container rules on
+    // the root's children never shadow a host value for the public token.
+    expect(defaults).toContain('--_ecoku-font-size-title:')
+    expect(styles).toContain('font-size: var(--ecoku-font-size-title, var(--_ecoku-font-size-title))')
+    const narrow = styles.slice(styles.indexOf('@container ecoku (max-width: 620px)'))
+    expect(narrow.slice(0, narrow.indexOf('\n}'))).not.toMatch(/(^|[^_])--ecoku-[a-z-]+\s*:/m)
     expect(defaults).not.toContain('color-scheme')
     expect(block(':where(.ecoku-comments[data-theme="light"])')).toContain('color-scheme: light')
     expect(block(':where(.ecoku-comments[data-theme="dark"])')).toContain('color-scheme: dark')
@@ -76,7 +82,7 @@ describe('browser runtime privacy boundary', () => {
     const styleName = 'style.css'
     const styles = readFileSync(fileURLToPath(new URL(styleName, import.meta.url)), 'utf8')
     const defaults = styles.slice(styles.indexOf(':where(.ecoku-comments) {'), styles.indexOf('}', styles.indexOf(':where(.ecoku-comments) {')))
-    for (const token of ['--ecoku-thread-indent', '--ecoku-thread-line', '--ecoku-thread-line-width', '--ecoku-thread-x', '--ecoku-thread-gap', '--ecoku-thread-radius']) {
+    for (const token of ['--_ecoku-thread-indent', '--ecoku-thread-line', '--ecoku-thread-line-width', '--_ecoku-thread-x', '--_ecoku-thread-gap', '--_ecoku-thread-radius']) {
       expect(defaults).toContain(`${token}:`)
     }
     const levels = '.ecoku-children > .ecoku-comment-node:is([data-depth="2"], [data-depth="3"], [data-depth="4"])'
@@ -87,13 +93,13 @@ describe('browser runtime privacy boundary', () => {
     }
     const elbow = rule(`${levels}::before`)
     const trunk = rule(`${levels}:not(:last-child)::after`)
-    expect(elbow).toContain('border-end-start-radius: var(--ecoku-thread-radius)')
+    expect(elbow).toContain('border-end-start-radius: var(--ecoku-thread-radius, var(--_ecoku-thread-radius))')
     expect(elbow).toContain('border-bottom:')
     // The trunk only continues while a later sibling follows.
     expect(trunk).toContain('top: 0')
     expect(trunk).toContain('bottom: 0')
     expect(styles).not.toContain('--ecoku-guide-offset')
     expect(styles).not.toMatch(/data-depth="5"/)
-    expect(styles).toContain('calc(var(--ecoku-depth, 0) * var(--ecoku-thread-indent))')
+    expect(styles).toContain('calc(var(--ecoku-depth, 0) * var(--ecoku-thread-indent, var(--_ecoku-thread-indent)))')
   })
 })

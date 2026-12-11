@@ -22,6 +22,7 @@ type commentListEnvelope struct {
 		Data         []map[string]any         `json:"data"`
 		Total        int64                    `json:"total"`
 		CommentTotal int64                    `json:"commentTotal"`
+		Page         int                      `json:"page"`
 		FormConfig   config.CommentFormConfig `json:"formConfig"`
 		TimeZone     string                   `json:"timeZone"`
 	} `json:"data"`

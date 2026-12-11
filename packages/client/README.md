@@ -70,6 +70,25 @@ The interface language comes from the `i18n` option, then the site's saved langu
 then `zh-CN`. Default placeholder, empty-state and blogger-badge text follow that
 language; text the site customized is shown as written.
 
+Each comment's timestamp links to `#ecoku-comment-<id>`. When the page URL carries
+such a hash, on load or through a later `hashchange`, the SDK opens the list page
+that holds that comment (with the hosted loader, the first-page prefetch already
+asks for it), unfolds its thread, scrolls it into view, moves focus to it and
+highlights it briefly. Other hashes are ignored, and the SDK never writes to the
+page URL or history. After a comment or reply is posted, the list is read again
+from the server and the new comment is revealed the same way; nothing is shown
+before the server returns it. Scrolling and highlighting follow
+`prefers-reduced-motion`.
+
+In a composer, Ctrl+Enter (Cmd+Enter on macOS) posts, and Escape cancels an empty
+reply. A reply's unsent text stays in memory while the visitor opens another reply
+or folds the thread, and is dropped by Cancel or by leaving the page.
+
+The default stylesheet makes `.ecoku-comments` a size container
+(`container-type: inline-size`) so the layout follows the width of the comment
+area rather than the viewport. In a shrink-to-fit host layout (a flex row, a float
+or `inline-block`), give the host container a width.
+
 The server-authoritative site registry controls whether email and website are
 required and supplies the comment textarea placeholder. The SDK reads this
 safe form configuration from the public comment-list response; it never accepts

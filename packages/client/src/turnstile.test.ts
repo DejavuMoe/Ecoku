@@ -63,4 +63,14 @@ describe('TurnstileWidget script loading', () => {
     expect(widget.token()).toBe('')
     expect(ready).not.toHaveBeenCalled()
   })
+
+  it('renders the challenge in the comment area language', async () => {
+    const { TurnstileWidget } = await import('./turnstile')
+    const api = stubTurnstile()
+    await TurnstileWidget.mount(document.createElement('div'), 'public-sitekey', 'light', 'zh-Hant')
+    await TurnstileWidget.mount(document.createElement('div'), 'public-sitekey', 'light', 'en')
+    await TurnstileWidget.mount(document.createElement('div'), 'public-sitekey')
+    expect(api.render.mock.calls.map((call) => (call as unknown[])[1] as { language: string }).map((options) => options.language))
+      .toEqual(['zh-tw', 'en', 'zh-cn'])
+  })
 })

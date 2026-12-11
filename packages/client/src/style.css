@@ -1,4 +1,4 @@
-/* Ecoku default comment surface: paper and ink (design revision 19).
+/* Ecoku default comment surface: paper and ink (design revision 20).
    Default tokens sit at zero specificity, so any host rule on `.ecoku-comments` wins.
    Colours fall back from the PaperMod names; `auto` inherits the host colour scheme. */
 
@@ -15,21 +15,21 @@
   /* Cinnabar mixed with the ink, so it darkens on paper and lightens in dark mode. */
   --ecoku-accent: color-mix(in oklab, #c8553a 75%, var(--ecoku-primary));
   --ecoku-danger: var(--ecoku-accent);
-  --ecoku-focus: color-mix(in srgb, var(--ecoku-primary) 40%, transparent);
+  --ecoku-focus: var(--ecoku-primary);
   --ecoku-radius: 6px;
   --ecoku-radius-sm: 3px;
   --ecoku-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px -8px rgb(0 0 0 / 0.2);
   --ecoku-font-mono: "Maple Mono Normal", "Maple Mono NF CN", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --ecoku-font-size: 15px;
   --ecoku-font-size-small: 13px;
-  --ecoku-font-size-title: 22px;
+  --_ecoku-font-size-title: 22px;
   /* Reply tree: one indent step, and the elbow that joins a reply to its parent. */
-  --ecoku-thread-indent: 22px;
+  --_ecoku-thread-indent: 22px;
   --ecoku-thread-line: color-mix(in oklab, var(--ecoku-border) 62%, var(--ecoku-theme));
   --ecoku-thread-line-width: 2px;
-  --ecoku-thread-x: 6px;
-  --ecoku-thread-gap: 5px;
-  --ecoku-thread-radius: 8px;
+  --_ecoku-thread-x: 6px;
+  --_ecoku-thread-gap: 5px;
+  --_ecoku-thread-radius: 8px;
 }
 
 :where(.ecoku-comments[data-theme="light"]) {
@@ -75,15 +75,19 @@
 
 @media (max-width: 620px) {
   :where(.ecoku-comments) {
-    --ecoku-font-size-title: 20px;
-    --ecoku-thread-indent: 14px;
-    --ecoku-thread-x: 4px;
-    --ecoku-thread-gap: 3px;
-    --ecoku-thread-radius: 6px;
+    --_ecoku-font-size-title: 20px;
+    --_ecoku-thread-indent: 14px;
+    --_ecoku-thread-x: 4px;
+    --_ecoku-thread-gap: 3px;
+    --_ecoku-thread-radius: 6px;
   }
 }
 
+/* The comment root is a size container, so a narrow blog column on a wide screen gets the
+   narrow layout too (see the @container rules at the end). */
 .ecoku-comments {
+  container-type: inline-size;
+  container-name: ecoku;
   width: 100%;
   max-width: 720px;
   margin-inline: auto;
@@ -130,10 +134,23 @@
   cursor: progress;
 }
 
-/* Keyboard focus only; text fields show focus through their ruled line or the sheet border. */
+/* Busy controls stay focusable (aria-disabled) instead of becoming disabled. */
+.ecoku-comments [aria-disabled="true"] {
+  cursor: progress;
+}
+
+/* Keyboard focus only: a 2px ring, full ink by default. Text fields show focus through their
+   ruled line or the sheet border. */
 .ecoku-comments :not(input, textarea):focus-visible {
-  outline: 1px solid var(--ecoku-focus);
+  outline: 2px solid var(--ecoku-focus);
   outline-offset: 2px;
+}
+
+/* A row or heading that takes focus from a link, a re-read or a retry is not a control; the
+   highlight marks the row instead of a ring. */
+.ecoku-comments .ecoku-comment-row[tabindex="-1"]:focus,
+.ecoku-comments .ecoku-section-title[tabindex="-1"]:focus {
+  outline: none;
 }
 
 .ecoku-comment-section {
@@ -236,7 +253,8 @@
 
 .ecoku-composer-preview {
   margin: 12px 0 0;
-  padding: 0 0 0 14px;
+  padding: 0;
+  padding-inline-start: 14px;
   color: var(--ecoku-content);
   border-inline-start: 2px solid var(--ecoku-border);
   font-size: var(--ecoku-font-size);
@@ -275,7 +293,7 @@
   --cap-spinner-color: var(--ecoku-primary);
   --cap-spinner-background-color: var(--ecoku-border-soft);
   --cap-spinner-thickness: 3;
-  --cap-focus-ring: var(--ecoku-focus);
+  --cap-focus-ring: color-mix(in srgb, var(--ecoku-focus) 40%, transparent);
 }
 
 .ecoku-form-error {
@@ -285,12 +303,14 @@
   line-height: 1.6;
 }
 
+/* Footers may wrap, so nothing overflows at 320px with stickers or longer labels. */
 .ecoku-composer-footer {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-top: 10px;
 }
 
@@ -304,8 +324,14 @@
   white-space: nowrap;
 }
 
+/* Over the limit the counter reads 「超出 N 字」 and turns accent, never colour alone. */
+.ecoku-character-count[data-over="true"] {
+  color: var(--ecoku-accent);
+}
+
 .ecoku-composer-end {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
@@ -378,10 +404,11 @@
 }
 
 /* Sticker picker. */
+/* Scrolling inside the panel never scrolls the page behind it. */
 .ecoku-smoji-panel {
   position: absolute;
   z-index: 20;
-  right: 0;
+  inset-inline-end: 0;
   bottom: calc(100% + 6px);
   width: min(276px, 100%);
   max-height: 224px;
@@ -391,6 +418,7 @@
   border-radius: var(--ecoku-radius);
   background: var(--ecoku-entry);
   box-shadow: var(--ecoku-shadow);
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--ecoku-secondary) 40%, transparent) transparent;
 }
@@ -439,6 +467,11 @@
   border-bottom-color: var(--ecoku-primary);
 }
 
+/* The tab strip scrolls and would cut off an outer ring, so the ring sits inside the tab. */
+.ecoku-comments .ecoku-smoji-tab:focus-visible {
+  outline-offset: -2px;
+}
+
 .ecoku-smoji-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -454,7 +487,8 @@
   transition: background-color 0.15s ease;
 }
 
-.ecoku-smoji-item:hover {
+.ecoku-smoji-item:hover,
+.ecoku-smoji-item:focus-visible {
   background: var(--ecoku-surface-muted);
 }
 
@@ -492,12 +526,13 @@
   gap: 12px;
   min-height: 32px;
   margin: 44px 0 10px;
+  scroll-margin-block-start: 16px;
 }
 
 .ecoku-section-title {
   margin: 0;
   color: var(--ecoku-primary);
-  font-size: var(--ecoku-font-size-title);
+  font-size: var(--ecoku-font-size-title, var(--_ecoku-font-size-title));
   font-weight: 600;
   line-height: 32px;
 }
@@ -526,6 +561,10 @@
   color: var(--ecoku-primary);
 }
 
+.ecoku-sort-trigger[aria-disabled="true"]:hover {
+  color: var(--ecoku-secondary);
+}
+
 .ecoku-sort-chevron {
   width: 6px;
   height: 6px;
@@ -541,7 +580,7 @@
 .ecoku-sort-menu {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  inset-inline-end: 0;
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -561,7 +600,7 @@
   border-radius: var(--ecoku-radius-sm);
   font-size: var(--ecoku-font-size-small);
   letter-spacing: 0.04em;
-  text-align: left;
+  text-align: start;
   transition: color 0.15s ease;
 }
 
@@ -620,9 +659,19 @@
   line-height: 1.6;
 }
 
-/* Threads: hairlines between root discussions; replies hang off a tree inside. */
+/* Threads: hairlines between root discussions; replies hang off a tree inside. Page and sort
+   loads keep the old list in place; it dims only once a read passes 300ms. */
 .ecoku-thread-list {
   border-top: 1px solid var(--ecoku-border-soft);
+  transition: opacity 0.2s ease;
+}
+
+.ecoku-thread-list[aria-busy="true"] {
+  cursor: progress;
+}
+
+.ecoku-thread-list[data-loading="slow"] {
+  opacity: 0.55;
 }
 
 .ecoku-thread-list > .ecoku-comment-node {
@@ -638,7 +687,26 @@
   min-width: 0;
   /* --ecoku-depth stops at 3: levels five and deeper share level four and name
      their parent with "@昵称". */
-  padding: 12px 0 12px calc(var(--ecoku-depth, 0) * var(--ecoku-thread-indent));
+  padding-block: 12px;
+  padding-inline: calc(var(--ecoku-depth, 0) * var(--ecoku-thread-indent, var(--_ecoku-thread-indent))) 0;
+  scroll-margin-block: 24px;
+}
+
+/* A deep-linked or just-published comment: a calm 1.2s accent wash. */
+.ecoku-comment-row[data-highlight="true"] {
+  border-radius: var(--ecoku-radius-sm);
+  animation: ecoku-comment-highlight 1.2s ease-out both;
+}
+
+@keyframes ecoku-comment-highlight {
+  0%,
+  40% {
+    background-color: color-mix(in srgb, var(--ecoku-accent) 12%, transparent);
+  }
+
+  100% {
+    background-color: transparent;
+  }
 }
 
 /* Reply tree. Each reply at levels two to four is joined to its parent by a rounded
@@ -664,7 +732,7 @@
 .ecoku-children > .ecoku-comment-node:is([data-depth="2"], [data-depth="3"], [data-depth="4"])::before,
 .ecoku-children > .ecoku-comment-node:is([data-depth="2"], [data-depth="3"], [data-depth="4"]):not(:last-child)::after {
   position: absolute;
-  inset-inline-start: calc(var(--ecoku-thread-step) * var(--ecoku-thread-indent) + var(--ecoku-thread-x));
+  inset-inline-start: calc(var(--ecoku-thread-step) * var(--ecoku-thread-indent, var(--_ecoku-thread-indent)) + var(--ecoku-thread-x, var(--_ecoku-thread-x)));
   border-inline-start: var(--ecoku-thread-line-width) solid var(--ecoku-thread-line);
   content: "";
   pointer-events: none;
@@ -674,10 +742,10 @@
    centre of the 22px author line (12px row padding + 11px). */
 .ecoku-children > .ecoku-comment-node:is([data-depth="2"], [data-depth="3"], [data-depth="4"])::before {
   top: -6px;
-  width: calc(var(--ecoku-thread-indent) - var(--ecoku-thread-x) - var(--ecoku-thread-gap));
+  width: calc(var(--ecoku-thread-indent, var(--_ecoku-thread-indent)) - var(--ecoku-thread-x, var(--_ecoku-thread-x)) - var(--ecoku-thread-gap, var(--_ecoku-thread-gap)));
   height: calc(6px + 23px + var(--ecoku-thread-line-width) / 2);
   border-bottom: var(--ecoku-thread-line-width) solid var(--ecoku-thread-line);
-  border-end-start-radius: var(--ecoku-thread-radius);
+  border-end-start-radius: var(--ecoku-thread-radius, var(--_ecoku-thread-radius));
 }
 
 .ecoku-children > .ecoku-comment-node:is([data-depth="2"], [data-depth="3"], [data-depth="4"]):not(:last-child)::after {
@@ -778,7 +846,7 @@
 }
 
 .ecoku-reply-context {
-  max-width: min(260px, 55vw);
+  max-width: min(260px, 55cqi);
   color: inherit;
   text-decoration: none;
   transition: color 0.15s ease;
@@ -859,7 +927,13 @@ a.ecoku-reply-context:hover {
   color: var(--ecoku-accent);
 }
 
-.ecoku-pager-button:disabled {
+.ecoku-pager-button[aria-disabled="true"]:hover {
+  color: inherit;
+}
+
+/* The first and last page keep their button focusable, only fainter. */
+.ecoku-pager-button[data-edge="true"] {
+  cursor: default;
   opacity: 0.4;
 }
 
@@ -915,11 +989,36 @@ a.ecoku-reply-context:hover {
   border: 0 !important;
 }
 
-/* Touch keyboards zoom into fields under 16px; keep typing size at 16px there. */
+/* Touch keyboards zoom into fields under 16px; keep typing size at 16px there. Small text
+   controls get invisible hit areas of at least 44 × 44px; their visible size is unchanged. */
 @media (pointer: coarse) {
   .ecoku-comments .ecoku-input,
   .ecoku-comments .ecoku-textarea {
     font-size: max(16px, var(--ecoku-font-size));
+  }
+
+  .ecoku-comment-meta .ecoku-reply-action,
+  .ecoku-comments .ecoku-collapse-button,
+  .ecoku-comments .ecoku-smoji-tab,
+  .ecoku-sort-option,
+  .ecoku-pager-button {
+    position: relative;
+  }
+
+  .ecoku-comment-meta .ecoku-reply-action::before,
+  .ecoku-comments .ecoku-collapse-button::before,
+  .ecoku-comments .ecoku-smoji-tab::before,
+  .ecoku-sort-option::before,
+  .ecoku-pager-button::before {
+    position: absolute;
+    inset-block: min(0px, calc((100% - 44px) / 2));
+    inset-inline: min(0px, calc((100% - 44px) / 2));
+    content: "";
+  }
+
+  /* 32px options sit 44px apart, so neighbouring hit areas meet without overlapping. */
+  .ecoku-sort-menu {
+    gap: 12px;
   }
 }
 
@@ -943,11 +1042,48 @@ a.ecoku-reply-context:hover {
   }
 }
 
+/* The same narrow layout for a narrow comment column on a wide screen. A container cannot
+   query itself, so the narrow defaults go to the root's children. They are private tokens:
+   a host value for the public --ecoku-* token still wins at every width. */
+@container ecoku (max-width: 620px) {
+  :where(.ecoku-comments) > * {
+    --_ecoku-font-size-title: 20px;
+    --_ecoku-thread-indent: 14px;
+    --_ecoku-thread-x: 4px;
+    --_ecoku-thread-gap: 3px;
+    --_ecoku-thread-radius: 6px;
+  }
+
+  .ecoku-composer {
+    padding: 2px 14px 12px;
+  }
+
+  .ecoku-identity-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container ecoku (max-width: 460px) {
+  .ecoku-comment-meta-main {
+    gap: 0 8px;
+  }
+
+  .ecoku-pager-button {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ecoku-comments *,
   .ecoku-comments *::before,
   .ecoku-comments *::after {
     scroll-behavior: auto !important;
     transition: none !important;
+  }
+
+  /* No fade: the wash holds still for 1.2s and is then removed. */
+  .ecoku-comment-row[data-highlight="true"] {
+    background-color: color-mix(in srgb, var(--ecoku-accent) 12%, transparent);
+    animation: none;
   }
 }

@@ -175,6 +175,10 @@
   export function reveal() {
     for (const row of rows) if (row.value.trim()) row.committed = true
   }
+  // How many items show a problem that blocks saving; the save bar counts each one.
+  export function shownIssueCount() {
+    return issues.filter((issue) => issue && !issue.soft).length
+  }
 </script>
 
 <div {id} bind:this={root} class="list-field">

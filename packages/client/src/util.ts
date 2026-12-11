@@ -55,10 +55,11 @@ export function formatTimeZoneTitle(timeZone: string, date = new Date()): string
   return `${resolved} ${utcOffsetLabel(resolved, date)}`
 }
 
-export function formatCommentTime(value?: string, timeZone = DEFAULT_DISPLAY_TIME_ZONE): string {
-  if (!value) return '时间未知'
+// `unknown` is the label for a missing or unreadable time, in the comment area's language.
+export function formatCommentTime(value: string | undefined, timeZone: string, unknown: string): string {
+  if (!value) return unknown
   const timestamp = Date.parse(value)
-  if (!Number.isFinite(timestamp)) return '时间未知'
+  if (!Number.isFinite(timestamp)) return unknown
   const parts = new Intl.DateTimeFormat('zh-CN', {
     timeZone: resolveTimeZone(timeZone),
     year: 'numeric',
@@ -70,6 +71,30 @@ export function formatCommentTime(value?: string, timeZone = DEFAULT_DISPLAY_TIM
   }).formatToParts(timestamp)
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
   return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}`
+}
+
+// The comment a host page URL points at (`#ecoku-comment-<id>`), or null for any other hash.
+export function commentIdFromHash(hash: string): number | null {
+  const match = /^#ecoku-comment-(\d{1,15})$/.exec(hash)
+  if (!match) return null
+  const id = Number(match[1])
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+// Forgiving website input: `example.com` becomes `https://example.com`. A value that already
+// names a scheme (including an unsafe one) is left for validation to judge.
+export function normalizeWebsite(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) || /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(trimmed)) return trimmed
+  return `https://${trimmed.replace(/^\/+/, '')}`
+}
+
+export function prefersReducedMotion(): boolean {
+  try {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  } catch {
+    return false
+  }
 }
 
 export function isAbortError(error: unknown): boolean {

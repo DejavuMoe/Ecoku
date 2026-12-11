@@ -80,6 +80,9 @@ GET /api/comment/list?siteId=blog&key=/posts/hello-world/&page=1&pageSize=10&sor
 | `page` | No | Root comment page number, default `1`. |
 | `pageSize` | No | Root comments per page, 1 to 100, default `10`. |
 | `sort` | No | `newest` or `oldest`. Defaults to the site setting. |
+| `around` | No | A comment ID. Returns the page holding that comment's thread, in place of `page`. |
+
+With `around`, the server finds the root comment of that comment's thread, works out its page from `sort` and `pageSize`, and returns that page with its number in `page`. If the comment does not exist or does not belong to this site and page, you get page 1 without it. An invalid `around`, or one combined with `page`, `parentId` or `afterId`, returns `400`.
 
 Returns the root comments on the current page, **together with all of their replies**:
 
@@ -146,6 +149,7 @@ Other fields:
 | --- | --- |
 | `total` | Total number of root comments, for pagination. |
 | `commentTotal` | Number of all comments reachable from root comments (including replies and tombstones). |
+| `page` | The page returned. With `around`, the page holding that comment. |
 | `pageCount` | Total number of pages. |
 | `timeZone` | The server's display time zone (IANA name). |
 | `formConfig` | The site's comment form settings. See the table below. |

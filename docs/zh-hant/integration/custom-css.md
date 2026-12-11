@@ -48,20 +48,22 @@
 | `--ecoku-code-bg` | `var(--code-bg, #ece7de)` | 預設樣式未使用，保留給自訂樣式 |
 | `--ecoku-accent` | 朱砂色 `#c8553a` 與 `--ecoku-primary` 混合 | 部落客標誌、連結滑過 |
 | `--ecoku-danger` | `var(--ecoku-accent)` | 表單錯誤提示與無效欄位 |
-| `--ecoku-focus` | `--ecoku-primary` 的 40% 透明度 | 鍵盤焦點框；設為 `transparent` 可隱藏 |
+| `--ecoku-focus` | `var(--ecoku-primary)` | 2px 鍵盤焦點框（Cap 核取方塊使用它的 40% 透明度）；設為 `transparent` 可隱藏 |
 | `--ecoku-radius` | `6px` | 卡片、選單、面板、按鈕圓角 |
 | `--ecoku-radius-sm` | `3px` | 選單項目、貼圖格、核取方塊圓角 |
 | `--ecoku-shadow` | 淺色雙層陰影 | 排序選單與貼圖面板 |
 | `--ecoku-font-mono` | Maple Mono，後備為系統等寬字型 | 時間、`[+]` / `[-]`、字數、頁碼 |
 | `--ecoku-font-size` | `15px` | 內文與輸入框 |
 | `--ecoku-font-size-small` | `13px` | 中繼資訊、標籤、按鈕 |
-| `--ecoku-font-size-title` | `22px`（窄螢幕 `20px`） | 「N 則評論」標題 |
-| `--ecoku-thread-indent` | `22px`（窄螢幕 `14px`） | 每級回覆的縮排，第四級之後不再增加 |
+| `--ecoku-font-size-title` | `22px`（窄版 `20px`） | 「N 則評論」標題 |
+| `--ecoku-thread-indent` | `22px`（窄版 `14px`） | 每級回覆的縮排，第四級之後不再增加 |
 | `--ecoku-thread-line` | `--ecoku-border` 與 `--ecoku-theme` 混合的不透明色 | 回覆連線顏色 |
 | `--ecoku-thread-line-width` | `2px` | 回覆連線粗細 |
-| `--ecoku-thread-x` | `6px`（窄螢幕 `4px`） | 豎線距父評論作者列起點的距離 |
-| `--ecoku-thread-gap` | `5px`（窄螢幕 `3px`） | 轉角末端與回覆作者名之間的空隙 |
-| `--ecoku-thread-radius` | `8px`（窄螢幕 `6px`） | 轉角圓角 |
+| `--ecoku-thread-x` | `6px`（窄版 `4px`） | 豎線距父評論作者列起點的距離 |
+| `--ecoku-thread-gap` | `5px`（窄版 `3px`） | 轉角末端與回覆作者名之間的空隙 |
+| `--ecoku-thread-radius` | `8px`（窄版 `6px`） | 轉角圓角 |
+
+「窄版」指評論區本身寬度不超過 620px，包括手機螢幕與寬螢幕頁面上的窄欄。在 `.ecoku-comments` 上設定的值在任何寬度下都生效。
 
 回覆連線只畫在第二至第四級回覆和父評論之間：每則回覆用一個圓角轉角連到自己的作者列，後面還有同級回覆時豎線才繼續往下。更深的回覆不再畫線，用「@暱稱」標明回覆對象。
 
@@ -89,7 +91,7 @@ HTML 載入器會自動插入這個樣式表。直接用 SDK 時要自己引入�
 
 寫樣式時可以參考預設樣式的這些慣例：
 
-- 回覆縮排每級 22px，窄螢幕（≤ 620px）14px，最多 3 級。元素上的 `--ecoku-depth`（0～3）給出目前層級。
+- 回覆縮排每級 22px，窄版 14px，最多 3 級。元素上的 `--ecoku-depth`（0～3）給出目前層級。
 - 摺疊按鈕 `[+]` / `[-]` 固定寬度 `3ch`，切換時同一行的內容不會移動。
 - 暱稱、時間、摺疊按鈕和「回覆」在同一行，依基線對齊。
 - Turnstile 元件寬度不超過 300px，Cap 元件為 260×58px。

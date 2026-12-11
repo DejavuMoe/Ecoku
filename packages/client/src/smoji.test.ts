@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getMessages } from './messages'
 import { loadSmojiManifest, renderSmojiContent, resolveSmojiImageOrigin, smojiMarker } from './smoji'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
@@ -51,8 +52,11 @@ describe('Smoji manifest and marker handling', () => {
     await expect(loadSmojiManifest('https://static.example.test/smoji.json')).rejects.toThrow('invalid-manifest')
 
     const target = document.createElement('p')
-    renderSmojiContent(target, '前 ![smoji:挥手](https://static.example.test/wave.webp) 后', true, 'https://static.example.test/smoji.json')
+    renderSmojiContent(target, '前 ![smoji:挥手](https://static.example.test/wave.webp) 后', true, 'https://static.example.test/smoji.json', '', getMessages('zh-CN').stickerAlt)
     expect(target.querySelector('img')?.getAttribute('alt')).toBe('[表情：挥手]')
+    const english = document.createElement('p')
+    renderSmojiContent(english, '![smoji:Wave](https://static.example.test/wave.webp)', true, 'https://static.example.test/smoji.json', '', getMessages('en').stickerAlt)
+    expect(english.querySelector('img')?.getAttribute('alt')).toBe('[Sticker: Wave]')
     expect(target.textContent).toBe('前  后')
     const disabled = document.createElement('p')
     renderSmojiContent(disabled, '![smoji:挥手](https://static.example.test/wave.webp)', false, '')

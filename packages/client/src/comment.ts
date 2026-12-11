@@ -12,6 +12,7 @@ import {
   submitComment,
   type CommentData,
   type CommentDraft,
+  type CommentListTarget,
   type CommentPage,
   type CommentSort,
   type EcokuListPrefetch,
@@ -25,12 +26,15 @@ import { getMessages, SERVER_CHALLENGE_REQUIRED, type ClientMessages } from './m
 import { mountChallenge, type ChallengeWidget } from './captcha'
 import {
   codePointLength,
+  commentIdFromHash,
   createElement,
   DEFAULT_DISPLAY_TIME_ZONE,
   formatCommentTime,
   formatTimeZoneTitle,
   isAbortError,
   isEmailForClient,
+  normalizeWebsite,
+  prefersReducedMotion,
   resolveTimeZone,
   safeHTTPURL,
 } from './util'
@@ -40,26 +44,82 @@ const MAX_NICKNAME_LENGTH = 80
 // Roots are depth zero; the server refuses replies to comments at this depth.
 const MAX_REPLY_PARENT_DEPTH = 16
 const COMPOSER_ROWS = 7
+// A read, a post or a sticker load shorter than this shows no loading state, so it never flickers.
+const BUSY_DELAY_MS = 300
+// A deep-linked or just-published comment keeps its highlight this long (matches the CSS animation).
+const HIGHLIGHT_MS = 1200
+// Controls whose focus a re-render moves to the same control of the same comment.
+const FOCUS_CONTROLS = [
+  'ecoku-collapse-button',
+  'ecoku-reply-action',
+  'ecoku-comment-time',
+  'ecoku-comment-author',
+  'ecoku-reply-context',
+  'ecoku-comment-row',
+]
+const STICKER_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']
 let instanceSequence = 0
 
-interface ActiveReply {
-  parentId: number
-  trigger: HTMLButtonElement
+// One composer (the root form or an inline reply) as far as validation and posting are concerned.
+interface ComposerFields {
   form: HTMLFormElement
   nickname: HTMLInputElement
   email: HTMLInputElement
   website: HTMLInputElement
-  identityGrid: HTMLDivElement
   textarea: HTMLTextAreaElement
+  error: HTMLParagraphElement
+  counter: HTMLElement
+  submit: HTMLButtonElement
+  // The field whose problem the error line shows; null for a submission message.
+  errorFor: HTMLElement | null
+  slowTimer: number
+}
+
+interface ActiveReply extends ComposerFields {
+  parentId: number
+  trigger: HTMLButtonElement
+  identityGrid: HTMLDivElement
   captchaSlot: HTMLDivElement
   captchaGeneration: number
+  captchaKey: string
+  captchaMounting: boolean
   widget: ChallengeWidget | null
-  error: HTMLParagraphElement
-  submit: HTMLButtonElement
   smojiControl: HTMLElement
 }
 
+interface LoadOptions {
+  // Keep the view and controls as they are while loading, and fail quietly on screen.
+  silent?: boolean
+  // Reload the view on screen rather than navigate (keeps folds; waits for a reply draft).
+  refresh?: boolean
+  // Replace a list request still in flight instead of yielding to it.
+  force?: boolean
+  // The control that started this load; it keeps focus, and a pager or sort load scrolls
+  // the list start into view.
+  origin?: HTMLElement
+  scrollToList?: boolean
+  // An `around` load for a `#ecoku-comment-ID` link reports a comment it cannot find.
+  linked?: boolean
+  // The follow-up read after a post keeps 「评论已发布。」, even when it fails.
+  keepStatus?: boolean
+}
+
+interface FocusSnapshot {
+  element: HTMLElement
+  commentId: string | null
+  control: string | null
+}
+
 type IdentityDraft = StoredVisitorIdentity
+type ListTarget = CommentListTarget
+type StatusKind = 'error' | 'notice' | 'posted'
+
+const setAriaDisabled = (control: HTMLElement, disabled: boolean): void => {
+  if (disabled) control.setAttribute('aria-disabled', 'true')
+  else control.removeAttribute('aria-disabled')
+}
+const isAriaDisabled = (control: HTMLElement): boolean => control.getAttribute('aria-disabled') === 'true'
+const scrollBehavior = (): ScrollBehavior => (prefersReducedMotion() ? 'auto' : 'smooth')
 
 export class CommentSurface {
   private config: ResolvedEcokuConfig
@@ -71,6 +131,7 @@ export class CommentSurface {
   private readonly core = createElement('div', 'ecoku-core')
   private readonly serviceError = createElement('section', 'ecoku-service-error')
   private readonly retryButton = createElement('button', 'ecoku-secondary-button')
+  private readonly sectionHeading = createElement('div', 'ecoku-section-heading')
   private readonly count = createElement('h2', 'ecoku-section-title')
   private readonly sortPicker = createElement('div', 'ecoku-sort-picker')
   private readonly sortTrigger = createElement('button', 'ecoku-sort-trigger')
@@ -86,6 +147,18 @@ export class CommentSurface {
   private readonly rootError = createElement('p', 'ecoku-form-error')
   private readonly characterCount = createElement('span', 'ecoku-character-count', `0/${DEFAULT_COMMENT_FORM_CONFIG.lengthLimit}`)
   private readonly rootSubmit = createElement('button', 'ecoku-primary-button')
+  private readonly rootFields: ComposerFields = {
+    form: this.rootForm,
+    nickname: this.nickname,
+    email: this.email,
+    website: this.website,
+    textarea: this.rootContent,
+    error: this.rootError,
+    counter: this.characterCount,
+    submit: this.rootSubmit,
+    errorFor: null,
+    slowTimer: 0,
+  }
   private readonly statusLine = createElement('p', 'ecoku-status-line')
   private readonly emptyState = createElement('section', 'ecoku-empty-state')
   private readonly threadList = createElement('div', 'ecoku-thread-list')
@@ -96,6 +169,9 @@ export class CommentSurface {
   private readonly poweredBy = createElement('p', 'ecoku-powered-by')
   private readonly poweredByLink = createElement('a', '', 'Ecoku')
   private comments: CommentData[] = []
+  // Whether a list for the current page key has been shown; failures before that replace the
+  // whole comment area with the retry block, failures after it only report in the status line.
+  private loaded = false
   private currentPage = 0
   private pageCount = 0
   private rootTotal = 0
@@ -112,7 +188,7 @@ export class CommentSurface {
     page: CommentPage
     revision: number
     sort: CommentSort | undefined
-    target: number
+    target: ListTarget
     refresh: boolean
   } | null = null
   private refreshRootPreview: () => void = () => {}
@@ -120,28 +196,47 @@ export class CommentSurface {
   // Threads the visitor folded; kept across refreshes of the same page, cleared on navigation.
   private readonly collapsedThreads = new Set<number>()
   private rootWidget: ChallengeWidget | null = null
+  // The provider, sitekey, instance, theme and language the root challenge was mounted for.
+  private rootCaptchaKey = ''
+  private rootCaptchaMounting = false
   private captchaGeneration = 0
   private requestVersion = 0
   private pageRevision = 0
   private identityRevision = 0
   private identitySaveTail = Promise.resolve()
   private listBusy = false
-  // Page the visitor navigated to that is not on screen yet (loading, or held for a reply).
-  // Like `pendingSort`, any later request for the current view asks for it instead.
-  private pendingPage: number | undefined
+  // Page the visitor navigated to that is not on screen yet (loading, or held for a reply):
+  // a page number, or the page around a linked or just-published comment. Like `pendingSort`,
+  // any later request for the current view asks for it instead.
+  private pendingTarget: ListTarget | undefined
+  // A `#ecoku-comment-ID` link that arrived while a list was loading; it is resolved next.
+  private queuedReveal: number | null = null
+  // Unsent reply text per parent comment, kept in memory only while this page key is shown.
+  private readonly replyDrafts = new Map<number, string>()
+  private statusKind: StatusKind | null = null
+  private statusToken = 0
+  private dimTimer = 0
+  private highlightTimer = 0
+  private highlighted: HTMLElement | null = null
   // Counts edits and submissions in the open reply, so a list request can tell whether the
   // visitor has written or sent anything since it began.
   private replyActivity = 0
   private submissionBusy = false
   private destroyed = false
-  private readonly handleDocumentPointerDown = (event: PointerEvent): void => {
+  // Outside close listens to click, so a touch scroll that starts on the page keeps menus open.
+  private readonly handleDocumentClick = (event: MouseEvent): void => {
     const target = event.target as Node
-    if (!this.sortPicker.contains(target)) this.toggleSortMenu(false)
+    if (!this.sortMenu.hidden && !this.sortPicker.contains(target)) this.toggleSortMenu(false)
     for (const control of this.smojiControls) {
       if (!control.contains(target)) this.closeSmojiControl(control)
     }
   }
+  private readonly handleHashChange = (): void => {
+    const id = commentIdFromHash(window.location.hash)
+    if (id !== null) this.revealComment(id)
+  }
   private readonly smojiControls = new Set<HTMLElement>()
+  private smojiSequence = 0
   private smojiManifestPromise: Promise<SmojiManifest> | null = null
   private smojiManifestController: AbortController | null = null
 
@@ -157,8 +252,11 @@ export class CommentSurface {
 
   async mount(): Promise<void> {
     this.config.container.replaceChildren(this.root)
+    window.addEventListener('hashchange', this.handleHashChange)
     void this.restoreVisitorIdentity().catch(() => {})
-    await this.loadPage(1)
+    // A `#ecoku-comment-ID` link in the host page opens the page that holds that comment.
+    const linked = commentIdFromHash(window.location.hash)
+    await this.loadPage(linked === null ? 1 : { around: linked }, { linked: linked !== null })
   }
 
   async reload(): Promise<void> {
@@ -174,20 +272,25 @@ export class CommentSurface {
     }
     this.pageRevision += 1
     this.deferredList = null
-    this.pendingPage = undefined
+    this.pendingTarget = undefined
+    this.queuedReveal = null
     this.abortRequests()
     this.smojiManifestController?.abort()
     this.smojiManifestController = null
     this.smojiManifestPromise = null
     this.closeReply(false)
+    this.replyDrafts.clear()
     this.config = { ...this.config, pageKey }
     this.comments = []
+    this.loaded = false
     this.currentPage = 0
     this.pageCount = 0
     this.rootTotal = 0
     this.commentTotal = 0
+    this.count.textContent = ''
     this.clearRootContent()
-    this.statusLine.textContent = ''
+    this.clearFormError(this.rootFields)
+    this.clearStatus()
     await this.loadPage(1)
   }
 
@@ -199,9 +302,13 @@ export class CommentSurface {
     this.pageRevision += 1
     this.abortRequests()
     this.closeReply(false)
+    this.replyDrafts.clear()
     this.rootWidget?.remove()
     this.rootWidget = null
-    document.removeEventListener('pointerdown', this.handleDocumentPointerDown)
+    window.clearTimeout(this.highlightTimer)
+    window.clearTimeout(this.rootFields.slowTimer)
+    document.removeEventListener('click', this.handleDocumentClick)
+    window.removeEventListener('hashchange', this.handleHashChange)
     this.root.remove()
   }
 
@@ -209,7 +316,8 @@ export class CommentSurface {
     this.root.dataset.theme = this.config.theme
     this.root.setAttribute('lang', this.locale())
     this.retryButton.textContent = this.messages.retry
-    this.count.textContent = this.messages.noCommentCount
+    // Nothing is counted before the first successful read, so the live heading stays silent.
+    this.count.textContent = ''
     this.sortTriggerLabel.textContent = this.messages.sortOldest
     this.rootSubmit.textContent = this.messages.submitComment
     this.previousPageButton.textContent = this.messages.previousPage
@@ -223,13 +331,15 @@ export class CommentSurface {
 
     const section = createElement('section', 'ecoku-comment-section')
     section.setAttribute('aria-label', this.messages.ariaComments)
-    const heading = createElement('div', 'ecoku-section-heading')
+    const heading = this.sectionHeading
     this.count.setAttribute('aria-live', 'polite')
     this.sortTrigger.type = 'button'
     this.sortTrigger.setAttribute('aria-haspopup', 'listbox')
     this.sortTrigger.setAttribute('aria-expanded', 'false')
     this.sortTrigger.setAttribute('aria-label', `${this.messages.ariaSort}: ${this.messages.sortOldest}`)
-    this.sortTrigger.append(this.sortTriggerLabel, createElement('span', 'ecoku-sort-chevron'))
+    const chevron = createElement('span', 'ecoku-sort-chevron')
+    chevron.setAttribute('aria-hidden', 'true')
+    this.sortTrigger.append(this.sortTriggerLabel, chevron)
     this.sortMenu.setAttribute('role', 'listbox')
     this.sortMenu.setAttribute('aria-label', this.messages.ariaSort)
     this.sortMenu.hidden = true
@@ -266,6 +376,7 @@ export class CommentSurface {
     this.emptyState.append(createElement('p', '', this.emptyMessage(this.formConfig.emptyMessage)))
     this.threadList.setAttribute('role', 'list')
     this.threadList.hidden = true
+    this.threadList.setAttribute('aria-busy', 'true')
     this.pagination.setAttribute('aria-label', this.messages.paginationLabel)
     this.pagination.hidden = true
     this.previousPageButton.type = 'button'
@@ -303,10 +414,20 @@ export class CommentSurface {
     section.append(this.serviceError, this.core)
     this.root.append(section)
 
-    this.sortTrigger.addEventListener('click', () => this.toggleSortMenu(this.sortMenu.hidden !== false))
+    // Busy controls stay focusable (aria-disabled) and return early instead of being disabled.
+    this.sortTrigger.addEventListener('click', () => {
+      if (isAriaDisabled(this.sortTrigger)) return
+      this.toggleSortMenu(this.sortMenu.hidden !== false, true)
+    })
     this.sortTrigger.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !this.sortMenu.hidden) {
+        event.preventDefault()
+        this.toggleSortMenu(false)
+        return
+      }
       if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
+        if (isAriaDisabled(this.sortTrigger)) return
         this.toggleSortMenu(true, true)
       }
     })
@@ -315,20 +436,45 @@ export class CommentSurface {
       if (option) this.chooseSort(option.dataset.sort === 'newest' ? 'newest' : 'oldest')
     })
     this.sortMenu.addEventListener('keydown', (event) => this.handleSortMenuKeydown(event))
-    document.addEventListener('pointerdown', this.handleDocumentPointerDown)
-    this.retryButton.addEventListener('click', () => void this.loadPage(Math.max(1, this.currentPage)))
-    this.previousPageButton.addEventListener('click', () => void this.goToPage(this.currentPage - 1))
-    this.nextPageButton.addEventListener('click', () => void this.goToPage(this.currentPage + 1))
+    this.sortMenu.addEventListener('focusin', (event) => {
+      const option = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-sort]')
+      if (option) this.setSortRovingFocus(option)
+    })
+    // Keyboard focus moving to a control outside the picker closes the menu. A missing
+    // relatedTarget (a window switch, a click on plain text) is left to the outside click.
+    this.sortPicker.addEventListener('focusout', (event) => {
+      const next = event.relatedTarget
+      if (!this.sortMenu.hidden && next instanceof Node && !this.sortPicker.contains(next)) this.toggleSortMenu(false)
+    })
+    document.addEventListener('click', this.handleDocumentClick)
+    this.retryButton.addEventListener('click', () => this.retry())
+    this.previousPageButton.addEventListener('click', () => void this.goToPage(this.currentPage - 1, this.previousPageButton))
+    this.nextPageButton.addEventListener('click', () => void this.goToPage(this.currentPage + 1, this.nextPageButton))
+  }
+
+  private retry(): void {
+    if (isAriaDisabled(this.retryButton) || this.listBusy || this.destroyed) return
+    // Before the first list arrives a `#ecoku-comment-ID` link still decides the page.
+    const linked = this.loaded ? null : commentIdFromHash(window.location.hash)
+    void this.loadPage(linked === null ? Math.max(1, this.currentPage) : { around: linked }, {
+      origin: this.retryButton,
+      linked: linked !== null,
+    })
   }
 
   private toggleSortMenu(open: boolean, focusSelected = false): void {
-    if (this.sortTrigger.disabled) open = false
+    if (isAriaDisabled(this.sortTrigger)) open = false
     this.sortMenu.hidden = !open
     this.sortTrigger.setAttribute('aria-expanded', String(open))
-    if (open && focusSelected) {
-      const selected = this.sortOptions.find((option) => option.getAttribute('aria-selected') === 'true')
-      window.setTimeout(() => selected?.focus(), 0)
-    }
+    if (!open) return
+    // One tab stop: only the selected option is in the tab order.
+    const selected = this.sortOptions.find((option) => option.getAttribute('aria-selected') === 'true') ?? this.sortOptions[0]
+    this.setSortRovingFocus(selected)
+    if (focusSelected) window.setTimeout(() => { if (!this.sortMenu.hidden) selected?.focus() }, 0)
+  }
+
+  private setSortRovingFocus(current: HTMLButtonElement | undefined): void {
+    for (const option of this.sortOptions) option.tabIndex = option === current ? 0 : -1
   }
 
   private handleSortMenuKeydown(event: KeyboardEvent): void {
@@ -346,6 +492,7 @@ export class CommentSurface {
       : event.key === 'End'
         ? this.sortOptions.length - 1
         : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + this.sortOptions.length) % this.sortOptions.length
+    this.setSortRovingFocus(this.sortOptions[nextIndex])
     this.sortOptions[nextIndex]?.focus()
   }
 
@@ -355,18 +502,18 @@ export class CommentSurface {
   private chooseSort(nextSort: CommentSort): void {
     this.toggleSortMenu(false)
     this.sortTrigger.focus()
-    if (nextSort === this.requestedSort() || this.listBusy) {
+    if (nextSort === this.requestedSort() || this.listBusy || isAriaDisabled(this.sortTrigger)) {
       this.syncSortUI()
       return
     }
     this.pendingSort = nextSort
     this.syncSortUI()
-    void this.loadPage(1)
+    void this.loadPage(1, { origin: this.sortTrigger, scrollToList: true })
   }
 
   // The page the current view is heading to: a pending navigation, else the page on screen.
-  private viewTarget(): number {
-    return this.pendingPage ?? Math.max(1, this.currentPage)
+  private viewTarget(): ListTarget {
+    return this.pendingTarget ?? Math.max(1, this.currentPage)
   }
 
   private requestedSort(): CommentSort {
@@ -374,9 +521,8 @@ export class CommentSurface {
   }
 
   private setSortDisabled(disabled: boolean): void {
-    this.sortTrigger.disabled = disabled
-    for (const option of this.sortOptions) option.disabled = disabled
-    if (disabled) this.toggleSortMenu(false)
+    setAriaDisabled(this.sortTrigger, disabled)
+    if (disabled && !this.sortMenu.hidden) this.toggleSortMenu(false)
   }
 
   private buildRootComposer(): void {
@@ -407,22 +553,22 @@ export class CommentSurface {
     this.rootError.hidden = true
 
     const footer = createElement('div', 'ecoku-composer-footer')
-    this.rootContent.setAttribute('aria-describedby', this.rootError.id)
+    this.characterCount.id = `ecoku-root-count-${this.instanceId}`
+    this.rootContent.setAttribute('aria-describedby', `${this.rootError.id} ${this.characterCount.id}`)
     const end = createElement('div', 'ecoku-composer-end')
-    const previewControl = this.createPreviewControl(this.rootContent)
+    const previewControl = this.createPreviewControl(this.rootContent, this.messages.commentPreview)
     this.refreshRootPreview = previewControl.refresh
+    // 发布 stays enabled: a problem is explained when the visitor tries to post.
     this.rootSubmit.type = 'submit'
-    this.rootSubmit.disabled = true
     end.append(this.createSmojiControl(this.rootContent), previewControl.button, this.rootSubmit)
     footer.append(this.characterCount, end)
     this.rootForm.append(identityGrid, messageLabel, previewControl.preview, this.rootCaptcha, this.rootError, footer)
     this.applyFormConfig(this.formConfig, false)
+    this.bindComposerKeys(this.rootFields)
 
     for (const control of [this.nickname, this.email, this.website, this.rootContent]) {
       control.addEventListener('input', () => {
-        control.removeAttribute('aria-invalid')
-        this.clearError(this.rootError, this.rootContent)
-        this.updateRootFormState()
+        this.onFieldInput(this.rootFields, control)
         if (control !== this.rootContent && this.activeReply?.identityGrid.hidden) {
           const identity = this.identity()
           this.setIdentityControls(
@@ -524,12 +670,30 @@ export class CommentSurface {
       this.activeReply.email.required = next.emailRequired
       this.activeReply.website.required = next.websiteRequired
       this.activeReply.textarea.maxLength = next.lengthLimit * 2
-      this.updateReplyIdentityMode(this.activeReply)
+      // The grid is decided when the reply opens; a new config may reveal it, never hide it.
+      this.revealReplyIdentityIfNeeded(this.activeReply)
       this.updateReplyFormState(this.activeReply)
     }
     this.updateRootFormState()
-    this.syncRootCaptcha()
-    if (this.activeReply) void this.syncReplyCaptcha(this.activeReply)
+    // Every list read carries the form config. A challenge is remounted only when what it was
+    // mounted for changes (or an earlier mount failed), so a solved Cap token or a passed
+    // Turnstile survives a page turn and the slot does not empty and refill.
+    if (this.rootCaptchaKey !== this.captchaKey() || this.captchaNeedsRetry(this.rootWidget, this.rootCaptchaMounting)) {
+      this.syncRootCaptcha()
+    }
+    const reply = this.activeReply
+    if (reply && (reply.captchaKey !== this.captchaKey() || this.captchaNeedsRetry(reply.widget, reply.captchaMounting))) {
+      void this.syncReplyCaptcha(reply)
+    }
+  }
+
+  private captchaKey(): string {
+    const { provider, sitekey, instanceUrl } = this.formConfig.captcha
+    return provider === 'off' ? 'off' : [provider, sitekey, instanceUrl, this.config.theme, this.locale()].join('\n')
+  }
+
+  private captchaNeedsRetry(widget: ChallengeWidget | null, mounting: boolean): boolean {
+    return this.formConfig.captcha.provider !== 'off' && !widget && !mounting
   }
 
   // The SDK `i18n` option wins over the site's saved language.
@@ -559,7 +723,7 @@ export class CommentSurface {
     this.retryButton.textContent = this.messages.retry
     this.previousPageButton.textContent = this.messages.previousPage
     this.nextPageButton.textContent = this.messages.nextPage
-    this.rootSubmit.textContent = this.messages.submitComment
+    if (!this.submissionBusy) this.rootSubmit.textContent = this.messages.submitComment
     this.sortOptions[0].textContent = this.messages.sortNewest
     this.sortOptions[1].textContent = this.messages.sortOldest
     this.sortMenu.setAttribute('aria-label', this.messages.ariaSort)
@@ -588,26 +752,33 @@ export class CommentSurface {
 
   private syncRootCaptcha(): void {
     const generation = ++this.captchaGeneration
+    this.rootCaptchaKey = this.captchaKey()
     this.rootWidget?.remove()
     this.rootWidget = null
     this.rootCaptcha.replaceChildren()
+    this.rootCaptchaMounting = false
     if (this.formConfig.captcha.provider === 'off') return
+    this.rootCaptchaMounting = true
     void mountChallenge(this.rootCaptcha, this.formConfig.captcha, this.config.theme, this.locale()).then((widget) => {
-      if (!widget) return
       if (this.destroyed || generation !== this.captchaGeneration) {
-        widget.remove()
+        widget?.remove()
         return
       }
       this.rootWidget = widget
-    }).catch(() => undefined)
+    }).catch(() => undefined).finally(() => {
+      if (generation === this.captchaGeneration) this.rootCaptchaMounting = false
+    })
   }
 
   private async syncReplyCaptcha(reply: ActiveReply): Promise<void> {
     const generation = ++reply.captchaGeneration
+    reply.captchaKey = this.captchaKey()
     reply.widget?.remove()
     reply.widget = null
     reply.captchaSlot.replaceChildren()
+    reply.captchaMounting = false
     if (this.formConfig.captcha.provider === 'off') return
+    reply.captchaMounting = true
     try {
       const widget = await mountChallenge(reply.captchaSlot, this.formConfig.captcha, this.config.theme, this.locale())
       if (this.destroyed || this.activeReply !== reply || generation !== reply.captchaGeneration) {
@@ -617,6 +788,8 @@ export class CommentSurface {
       reply.widget = widget
     } catch {
       if (generation === reply.captchaGeneration) reply.widget = null
+    } finally {
+      if (generation === reply.captchaGeneration) reply.captchaMounting = false
     }
   }
 
@@ -632,21 +805,21 @@ export class CommentSurface {
   // A refresh asks for the pending page and order (see `viewTarget`), so it carries on any
   // navigation it replaces rather than undoing it.
   //
+  // An `{ around: id }` target asks the server for the page that holds that comment; the page
+  // it chose comes back in the response, and the comment is then revealed.
+  //
   // An open reply with a draft is replaced only by a navigation the visitor chose while that
   // same draft was already there and has not changed since. Any other result (a refresh, or a
   // result arriving after the reply was opened, edited or sent) waits until the reply closes.
   // A new navigation supersedes a navigation held this way; a held refresh of the view on
   // screen stays.
-  private async loadPage(
-    targetPage: number,
-    options: { silent?: boolean; refresh?: boolean; force?: boolean } = {},
-  ): Promise<void> {
+  private async loadPage(targetPage: ListTarget, options: LoadOptions = {}): Promise<void> {
     const silent = options.silent ?? false
     const refresh = options.refresh ?? false
     if (this.destroyed || (this.listBusy && !silent && !options.force)) return
-    const target = Math.max(1, targetPage)
+    const target: ListTarget = typeof targetPage === 'number' ? Math.max(1, targetPage) : targetPage
     if (!refresh) {
-      this.pendingPage = target
+      this.pendingTarget = target
       if (this.deferredList && !this.deferredList.refresh) this.deferredList = null
     }
     const controller = this.beginListRequest(silent)
@@ -656,7 +829,7 @@ export class CommentSurface {
     const replyAtStart = this.activeReply
     const activityAtStart = this.replyActivity
     let received = false
-    if (!silent) this.setInitialLoading(this.comments.length === 0)
+    if (!silent && !this.loaded) this.hideListParts()
 
     try {
       const prefetch = this.listPrefetch
@@ -668,7 +841,15 @@ export class CommentSurface {
         if (!this.isCurrentRequest(version, revision)) return
       }
       received = true
-      const keepsPlace = refresh && sort === this.sort && target === this.currentPage
+      // A link to a comment this page key does not hold keeps the list already on screen.
+      if (typeof target === 'object' && options.linked === true && this.loaded
+        && !result.comments.some((item) => item.id === target.around)) {
+        if (this.pendingTarget === target) this.pendingTarget = undefined
+        this.setStatus(this.messages.deepLinkMissing, 'notice')
+        return
+      }
+      const landed = typeof target === 'number' ? target : result.page
+      const keepsPlace = refresh && sort === this.sort && landed === this.currentPage
       const reply = this.activeReply
       if (reply && this.replyHasUnsavedInput(reply)
         && (refresh || reply !== replyAtStart || this.replyActivity !== activityAtStart)) {
@@ -678,30 +859,34 @@ export class CommentSurface {
       }
       this.sort = sort
       if (this.pendingSort === sort) this.pendingSort = undefined
-      if (this.pendingPage === target) this.pendingPage = undefined
-      this.applyListPage(result, keepsPlace)
+      if (this.pendingTarget === target) this.pendingTarget = undefined
+      this.applyListPage(result, keepsPlace, { keepPosted: options.keepStatus === true || refresh })
+      this.afterListShown(target, options)
     } catch (error) {
       if (isAbortError(error) || !this.isCurrentRequest(version, revision)) return
       if (silent && this.currentPage > 0 && sort === this.sort && target === this.currentPage) return
-      this.showListFailure(error, this.comments.length === 0)
+      this.showListFailure(error, !this.loaded, options)
     } finally {
       if (version === this.requestVersion) {
         // A failed request drops its pending page and order, unless a list for them is already
         // held for a reply.
         if (!received && this.deferredList?.sort !== this.pendingSort) this.pendingSort = undefined
-        if (!received && this.deferredList?.target !== this.pendingPage) this.pendingPage = undefined
+        if (!received && this.deferredList?.target !== this.pendingTarget) this.pendingTarget = undefined
         this.listBusy = false
+        this.setListLoading(false)
         this.setSortDisabled(this.submissionBusy)
         this.updatePagination()
         this.syncSortUI()
+        this.runQueuedReveal()
       }
     }
   }
 
-  private applyListPage(result: CommentPage, refresh: boolean): void {
+  private applyListPage(result: CommentPage, refresh: boolean, status: { keepPosted: boolean }): void {
     this.deferredList = null
     if (!refresh) this.collapsedThreads.clear()
     this.comments = result.comments
+    this.loaded = true
     this.currentPage = Math.max(1, Math.min(result.page, result.pageCount))
     this.pageCount = result.pageCount
     this.rootTotal = result.rootTotal
@@ -709,7 +894,26 @@ export class CommentSurface {
     this.applyTimeZone(result.timeZone)
     this.applyFormConfig(result.formConfig)
     this.hideServiceError()
+    // A list on screen answers any earlier read failure or missing link; a post's confirmation
+    // stays through the reads that follow it.
+    if (this.statusKind !== 'posted' || !status.keepPosted) this.clearStatus()
     this.renderComments()
+  }
+
+  // Focus and scrolling once a list a visitor asked for is on screen.
+  private afterListShown(target: ListTarget, options: LoadOptions): void {
+    if (typeof target === 'object' && this.revealLoaded(target.around, options.linked === true)) return
+    const origin = options.origin
+    if (!origin) return
+    const active = document.activeElement
+    if (origin === this.retryButton) {
+      // The retry block has gone, so reading continues from the count heading.
+      if (!active || active === document.body || active === origin) this.focusCountHeading()
+      return
+    }
+    // A page turn from the pager below the list brings the list start back into view, and
+    // keyboard focus moves with it.
+    if (options.scrollToList && this.revealListStart() && active === origin) this.focusCountHeading()
   }
 
   // Applies a list held back for a reply draft once that reply has closed.
@@ -719,21 +923,22 @@ export class CommentSurface {
     if (!deferred || this.destroyed || this.activeReply || deferred.revision !== this.pageRevision) return
     this.sort = deferred.sort
     if (this.pendingSort === deferred.sort) this.pendingSort = undefined
-    if (this.pendingPage === deferred.target) this.pendingPage = undefined
-    this.applyListPage(deferred.page, deferred.refresh)
+    if (this.pendingTarget === deferred.target) this.pendingTarget = undefined
+    this.applyListPage(deferred.page, deferred.refresh, { keepPosted: true })
     if (!this.listBusy) this.syncSortUI()
   }
 
-  private async goToPage(targetPage: number): Promise<void> {
+  private async goToPage(targetPage: number, origin: HTMLButtonElement): Promise<void> {
     if (
       this.destroyed
+      || isAriaDisabled(origin)
       || this.listBusy
       || this.submissionBusy
       || targetPage < 1
       || targetPage > this.pageCount
       || targetPage === this.currentPage
     ) return
-    await this.loadPage(targetPage)
+    await this.loadPage(targetPage, { origin, scrollToList: true })
   }
 
   private beginListRequest(silent: boolean): AbortController {
@@ -741,18 +946,34 @@ export class CommentSurface {
     this.listController = new AbortController()
     this.requestVersion += 1
     this.listBusy = !silent
+    this.setListLoading(this.listBusy)
     this.setSortDisabled(this.listBusy || this.submissionBusy)
     this.updatePagination()
     return this.listController
+  }
+
+  // The old list stays in place while a read runs (aria-busy); it dims only once the read takes
+  // longer than BUSY_DELAY_MS, so a quick page turn never flickers.
+  private setListLoading(busy: boolean): void {
+    window.clearTimeout(this.dimTimer)
+    setAriaDisabled(this.retryButton, busy)
+    if (busy) {
+      this.threadList.setAttribute('aria-busy', 'true')
+      this.dimTimer = window.setTimeout(() => {
+        if (this.listBusy) this.threadList.dataset.loading = 'slow'
+      }, BUSY_DELAY_MS)
+      return
+    }
+    this.threadList.setAttribute('aria-busy', 'false')
+    delete this.threadList.dataset.loading
   }
 
   private isCurrentRequest(version: number, revision: number): boolean {
     return !this.destroyed && version === this.requestVersion && revision === this.pageRevision
   }
 
-  private setInitialLoading(clearView: boolean): void {
-    this.hideServiceError()
-    if (!clearView) return
+  // Before the first list of a page key arrives there is nothing to show below the composer.
+  private hideListParts(): void {
     this.emptyState.hidden = true
     this.threadList.hidden = true
     this.pagination.hidden = true
@@ -764,14 +985,21 @@ export class CommentSurface {
     this.core.hidden = false
   }
 
-  private showListFailure(error: unknown, initial: boolean): void {
+  private showListFailure(error: unknown, initial: boolean, options: LoadOptions): void {
     if (initial) {
       this.core.hidden = true
       this.serviceError.hidden = false
-      this.retryButton.focus({ preventScroll: true })
+      // Focus moves only when the visitor asked for the retry or was inside the comment area
+      // that just went away; a failed first load leaves the reader where they are.
+      const active = document.activeElement
+      if (options.origin === this.retryButton || (active instanceof Node && this.core.contains(active))) {
+        this.retryButton.focus({ preventScroll: true })
+      }
       return
     }
-    this.announce(this.listErrorMessage(error))
+    // A failed read after a post keeps 「评论已发布。」: the comment was accepted either way.
+    if (options.keepStatus && this.statusKind === 'posted') return
+    this.setStatus(this.listErrorMessage(error), 'error')
   }
 
   private listErrorMessage(error: unknown): string {
@@ -782,8 +1010,132 @@ export class CommentSurface {
     return this.messages.listFailure
   }
 
+  // Bring the list start back into view only when it is off screen. Returns whether it scrolled.
+  private revealListStart(): boolean {
+    const top = this.sectionHeading.getBoundingClientRect().top
+    if (top >= 0 && top <= window.innerHeight) return false
+    this.sectionHeading.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' })
+    return true
+  }
+
+  // The count heading is where reading continues when the control that held focus goes away.
+  private focusCountHeading(): void {
+    this.count.tabIndex = -1
+    this.count.focus({ preventScroll: true })
+  }
+
+  // A `#ecoku-comment-ID` link: reveal it here when it is on the page on screen, otherwise load
+  // the page that holds it. A link that arrives while a list loads is resolved after that load.
+  private revealComment(id: number): void {
+    if (this.destroyed) return
+    if (this.listBusy) {
+      this.queuedReveal = id
+      return
+    }
+    const comment = this.loaded ? this.comments.find((item) => item.id === id) : undefined
+    if (comment) {
+      if (this.unfoldAncestors(comment)) this.renderComments()
+      this.presentComment(id)
+      return
+    }
+    void this.loadPage({ around: id }, { linked: true })
+  }
+
+  private runQueuedReveal(): void {
+    const id = this.queuedReveal
+    if (id === null || this.listBusy) return
+    this.queuedReveal = null
+    queueMicrotask(() => this.revealComment(id))
+  }
+
+  // Reveals a comment in the list just shown. Returns whether it was found and presented.
+  private revealLoaded(id: number, linked: boolean): boolean {
+    const comment = this.comments.find((item) => item.id === id)
+    if (!comment) {
+      if (linked) this.setStatus(this.messages.deepLinkMissing, 'notice')
+      return false
+    }
+    if (this.unfoldAncestors(comment)) this.renderComments()
+    return this.presentComment(id)
+  }
+
+  private unfoldAncestors(comment: CommentData): boolean {
+    const byID = new Map(this.comments.map((item) => [item.id, item]))
+    const visited = new Set<number>()
+    let changed = false
+    let parent = comment.parent
+    while (parent !== 0 && !visited.has(parent)) {
+      visited.add(parent)
+      if (this.collapsedThreads.delete(parent)) changed = true
+      parent = byID.get(parent)?.parent ?? 0
+    }
+    return changed
+  }
+
+  private rowFor(id: number): HTMLElement | null {
+    return this.threadList.querySelector<HTMLElement>(`[data-comment-id="${id}"] > .ecoku-comment-row`)
+  }
+
+  // Scrolls a comment into view, moves focus to its row and highlights it for HIGHLIGHT_MS.
+  private presentComment(id: number): boolean {
+    const row = this.rowFor(id)
+    if (!row || this.threadList.hidden || row.closest('[hidden]')) return false
+    row.tabIndex = -1
+    row.focus({ preventScroll: true })
+    row.scrollIntoView?.({ behavior: scrollBehavior(), block: 'center' })
+    this.highlight(row)
+    return true
+  }
+
+  private highlight(row: HTMLElement): void {
+    window.clearTimeout(this.highlightTimer)
+    this.highlighted?.removeAttribute('data-highlight')
+    // Restart the animation when the same row is highlighted again.
+    row.removeAttribute('data-highlight')
+    void row.offsetWidth
+    row.dataset.highlight = 'true'
+    this.highlighted = row
+    this.highlightTimer = window.setTimeout(() => {
+      row.removeAttribute('data-highlight')
+      if (this.highlighted === row) this.highlighted = null
+    }, HIGHLIGHT_MS)
+  }
+
+  private captureFocus(): FocusSnapshot | null {
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement) || !this.threadList.contains(active)) return null
+    return {
+      element: active,
+      commentId: active.closest<HTMLElement>('[data-comment-id]')?.dataset.commentId ?? null,
+      control: FOCUS_CONTROLS.find((name) => active.classList.contains(name)) ?? null,
+    }
+  }
+
+  // After a re-render, focus returns to the same element (a reply composer that was put back)
+  // or to the equivalent control of the same comment.
+  private restoreFocus(snapshot: FocusSnapshot | null): void {
+    if (!snapshot) return
+    const active = document.activeElement
+    if (active && active !== document.body && active !== snapshot.element && active.isConnected) return
+    if (snapshot.element.isConnected && !snapshot.element.closest('[hidden]')) {
+      if (active !== snapshot.element) snapshot.element.focus({ preventScroll: true })
+      return
+    }
+    if (!snapshot.commentId || !snapshot.control) return
+    const row = this.threadList.querySelector<HTMLElement>(`[data-comment-id="${snapshot.commentId}"] > .ecoku-comment-row`)
+    const target = snapshot.control === 'ecoku-comment-row' ? row : row?.querySelector<HTMLElement>(`.${snapshot.control}`)
+    if (!target || target.closest('[hidden]')) return
+    if (target === row) row.tabIndex = -1
+    target.focus({ preventScroll: true })
+  }
+
   private renderComments(): void {
-    this.closeReply(false)
+    const focus = this.captureFocus()
+    // An open reply is taken out and put back into its comment, so its draft, identity and
+    // pending outcome survive a re-render.
+    const reply = this.activeReply
+    reply?.form.remove()
+    this.highlighted = null
     this.threadList.replaceChildren()
     const byParent = new Map<number, CommentData[]>()
     const roots: CommentData[] = []
@@ -804,6 +1156,7 @@ export class CommentSurface {
       const node = this.renderComment(root, 0, byParent, byID, new Set<number>(), rendered)
       if (node) this.threadList.append(node)
     }
+    if (reply) this.reattachReply(reply)
 
     const visibleCommentTotal = Math.max(this.commentTotal, rendered.size)
     this.count.textContent = visibleCommentTotal > 0 ? this.messages.commentCount(visibleCommentTotal) : this.messages.noCommentCount
@@ -813,16 +1166,41 @@ export class CommentSurface {
     this.poweredBy.hidden = false
     this.updatePagination(empty)
     this.root.dataset.rootTotal = String(this.rootTotal)
+    this.restoreFocus(focus)
   }
 
+  private reattachReply(reply: ActiveReply): void {
+    const row = this.rowFor(reply.parentId)
+    const trigger = row?.querySelector<HTMLButtonElement>('.ecoku-reply-action')
+    const slot = row?.querySelector<HTMLElement>('.ecoku-reply-slot')
+    if (!trigger || !slot) {
+      // The comment is not on this page (or can no longer take replies); the draft stays in
+      // memory and comes back when its reply is opened again.
+      this.closeReply(false, false)
+      return
+    }
+    reply.trigger = trigger
+    slot.append(reply.form)
+    // A challenge frame does not survive being moved, so it starts again in its new place.
+    if (this.formConfig.captcha.provider !== 'off') void this.syncReplyCaptcha(reply)
+  }
+
+  // Pager buttons are never `disabled`, so a focused button keeps focus through a load and at
+  // either end; `data-edge` styles the end, aria-disabled covers both end and busy.
   private updatePagination(empty = this.comments.length === 0): void {
     const normalizedPageCount = Math.max(1, this.pageCount)
     const normalizedCurrentPage = Math.min(normalizedPageCount, Math.max(1, this.currentPage))
-    this.pagination.hidden = empty || this.pageCount <= 1
+    this.pagination.hidden = !this.loaded || empty || this.pageCount <= 1
     this.paginationStatus.textContent = `${normalizedCurrentPage}/${normalizedPageCount}`
     const busy = this.listBusy || this.submissionBusy
-    this.previousPageButton.disabled = busy || normalizedCurrentPage <= 1
-    this.nextPageButton.disabled = busy || normalizedCurrentPage >= normalizedPageCount
+    this.setPagerButton(this.previousPageButton, normalizedCurrentPage <= 1, busy)
+    this.setPagerButton(this.nextPageButton, normalizedCurrentPage >= normalizedPageCount, busy)
+  }
+
+  private setPagerButton(button: HTMLButtonElement, atEdge: boolean, busy: boolean): void {
+    if (atEdge) button.dataset.edge = 'true'
+    else delete button.dataset.edge
+    setAriaDisabled(button, atEdge || busy)
   }
 
   private renderComment(
@@ -861,7 +1239,7 @@ export class CommentSurface {
 
     const timeLink = createElement('a', 'ecoku-comment-time')
     timeLink.href = `#${row.id}`
-    const timeLabel = formatCommentTime(comment.created_at, this.timeZone)
+    const timeLabel = formatCommentTime(comment.created_at, this.timeZone, this.messages.unknownTime)
     const zoneTitle = formatTimeZoneTitle(this.timeZone)
     const time = createElement('time', '', timeLabel)
     if (comment.created_at) time.dateTime = comment.created_at
@@ -903,6 +1281,9 @@ export class CommentSurface {
       const trigger = createElement('button', 'ecoku-text-action ecoku-reply-action', this.messages.reply)
       replyButton = trigger
       trigger.type = 'button'
+      // The accessible name says whom the reply goes to.
+      trigger.setAttribute('aria-label', this.messages.replyAction(comment.username))
+      trigger.disabled = this.submissionBusy
       replySlot = createElement('div', 'ecoku-reply-slot')
       trigger.addEventListener('click', () => this.openReply(comment, trigger, replySlot as HTMLElement))
       metaMain.append(trigger)
@@ -913,7 +1294,7 @@ export class CommentSurface {
     const copy = createElement('div', 'ecoku-comment-copy')
     const paragraph = createElement('p')
     if (comment.deleted) paragraph.textContent = this.messages.deletedBody
-    else renderSmojiContent(paragraph, comment.content, this.formConfig.smoji.enabled, this.formConfig.smoji.manifestUrl, this.formConfig.smoji.imageOrigin)
+    else this.renderContent(paragraph, comment.content)
     copy.append(paragraph)
     contentShell.append(copy)
     if (replySlot) contentShell.append(replySlot)
@@ -943,19 +1324,13 @@ export class CommentSurface {
       }
       // A refresh of the same page keeps threads the visitor folded.
       if (this.collapsedThreads.has(comment.id)) setCollapsed(true)
+      // Folding hides an open reply in this thread with it; the reply, its draft and any
+      // outcome still being sent come back when the thread is unfolded.
       toggle.addEventListener('click', () => {
         const collapsing = toggle.getAttribute('aria-expanded') === 'true'
         if (collapsing) this.collapsedThreads.add(comment.id)
         else this.collapsedThreads.delete(comment.id)
         setCollapsed(collapsing)
-        // A reply that is still being sent stays (hidden) so its outcome has somewhere to appear.
-        if (!collapsing || this.activeReply?.parentId !== comment.id || this.submissionBusy) return
-        this.closeReply(false, false)
-        if (!this.deferredList) return
-        // The held refresh no longer has a draft to wait for; the new render keeps this fold.
-        this.flushDeferredList()
-        this.root.querySelector<HTMLButtonElement>(`[data-comment-id="${comment.id}"] > .ecoku-comment-row .ecoku-collapse-button`)
-          ?.focus({ preventScroll: true })
       })
     }
     return article
@@ -970,8 +1345,7 @@ export class CommentSurface {
       target.focus()
       return
     }
-    if (this.activeReply && this.replyHasUnsavedInput(this.activeReply)
-      && !window.confirm(this.messages.discardReplyDraft)) return
+    // The current reply's draft is already kept in `replyDrafts`; switching never asks.
     this.closeReply(false, false)
     // The new reply holds no draft yet, so a refresh held for the previous reply is applied
     // first and the new reply opens in the refreshed list.
@@ -1017,21 +1391,24 @@ export class CommentSurface {
     error.setAttribute('role', 'alert')
     error.tabIndex = -1
     error.hidden = true
-    textarea.setAttribute('aria-describedby', error.id)
     const footer = createElement('div', 'ecoku-composer-footer ecoku-reply-footer')
     const counter = createElement('span', 'ecoku-character-count', `0/${this.formConfig.lengthLimit}`)
+    counter.id = `ecoku-reply-count-${this.instanceId}-${comment.id}`
+    textarea.setAttribute('aria-describedby', `${error.id} ${counter.id}`)
     const end = createElement('div', 'ecoku-composer-end')
     const cancel = createElement('button', 'ecoku-secondary-button', this.messages.cancel)
     cancel.type = 'button'
+    // 回复 stays enabled: a problem is explained when the visitor tries to send.
     const submit = createElement('button', 'ecoku-primary-button', this.messages.submitReply)
     submit.type = 'submit'
-    submit.disabled = true
     const smojiControl = this.createSmojiControl(textarea)
-    const previewControl = this.createPreviewControl(textarea)
+    const previewControl = this.createPreviewControl(textarea, this.messages.replyPreview)
     end.append(smojiControl, previewControl.button, cancel, submit)
     footer.append(counter, end)
     const captchaSlot = createElement('div', 'ecoku-turnstile-slot ecoku-captcha-slot')
     form.append(identityGrid, messageLabel, previewControl.preview, captchaSlot, error, footer)
+    // A reply reopened on the same comment picks up the draft it had.
+    textarea.value = this.replyDrafts.get(comment.id) ?? ''
     slot.append(form)
     const reply: ActiveReply = {
       parentId: comment.id,
@@ -1045,8 +1422,13 @@ export class CommentSurface {
       captchaSlot,
       widget: null,
       captchaGeneration: 0,
+      captchaKey: '',
+      captchaMounting: false,
       error,
+      counter,
       submit,
+      errorFor: null,
+      slowTimer: 0,
       smojiControl,
     }
     this.activeReply = reply
@@ -1055,30 +1437,44 @@ export class CommentSurface {
     this.updateReplyIdentityMode(reply)
     for (const control of [nickname, email, website]) {
       control.addEventListener('input', () => {
-        control.removeAttribute('aria-invalid')
-        this.clearError(error, textarea)
+        this.onFieldInput(reply, control)
         this.syncReplyIdentityToRoot(reply)
-        this.updateReplyFormState(reply)
       })
     }
     textarea.addEventListener('input', () => {
-      const length = codePointLength(textarea.value)
-      counter.textContent = `${length}/${this.formConfig.lengthLimit}`
-      this.updateReplyFormState(reply)
-      this.clearError(error, textarea)
+      if (textarea.value) this.replyDrafts.set(reply.parentId, textarea.value)
+      else this.replyDrafts.delete(reply.parentId)
+      this.onFieldInput(reply, textarea)
     })
-    cancel.addEventListener('click', () => this.closeReply(true))
+    cancel.addEventListener('click', () => this.cancelReply())
+    // Escape in an empty reply cancels it; the sticker panel handles its own Escape first.
+    form.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || this.submissionBusy) return
+      if (event.target instanceof Element && event.target.closest('.ecoku-smoji-panel')) return
+      if (textarea.value.trim()) return
+      event.preventDefault()
+      this.cancelReply()
+    })
+    this.bindComposerKeys(reply)
     form.addEventListener('submit', (event) => void this.handleReplySubmit(event))
     this.updateReplyFormState(reply)
     if (identityGrid.hidden) textarea.focus()
     else (this.firstInvalidIdentityControl(reply) ?? nickname).focus()
   }
 
+  // 取消 discards this comment's draft; any other close keeps it for the next time.
+  private cancelReply(): void {
+    if (!this.activeReply) return
+    this.replyDrafts.delete(this.activeReply.parentId)
+    this.closeReply(true)
+  }
+
   // `applyDeferred` is false where the caller still holds nodes from the current render,
-  // such as opening another reply or collapsing a thread.
+  // such as opening another reply.
   private closeReply(restoreFocus: boolean, applyDeferred = true): void {
     if (!this.activeReply) return
-    const { form, trigger, widget, smojiControl, parentId } = this.activeReply
+    const { form, trigger, widget, smojiControl, parentId, slowTimer } = this.activeReply
+    window.clearTimeout(slowTimer)
     widget?.remove()
     this.smojiControls.delete(smojiControl)
     this.activeReply = null
@@ -1091,6 +1487,8 @@ export class CommentSurface {
     target?.focus()
   }
 
+  // The sticker panel is one tab stop: only the current pack tab or sticker is in the tab order,
+  // and arrow keys move across the pack tabs and the grid. Packs load on first open only.
   private createSmojiControl(textarea: HTMLTextAreaElement): HTMLElement {
     const wrapper = createElement('div', 'ecoku-smoji-control')
     const trigger = createElement('button', 'ecoku-smoji-trigger', this.messages.sticker)
@@ -1098,22 +1496,115 @@ export class CommentSurface {
     trigger.type = 'button'
     trigger.setAttribute('aria-haspopup', 'dialog')
     trigger.setAttribute('aria-expanded', 'false')
-    panel.id = `ecoku-smoji-${this.instanceId}-${this.smojiControls.size}`
+    panel.id = `ecoku-smoji-${this.instanceId}-${++this.smojiSequence}`
     panel.setAttribute('role', 'dialog')
     panel.setAttribute('aria-label', this.messages.sticker)
     panel.tabIndex = -1
     trigger.setAttribute('aria-controls', panel.id)
-    wrapper.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !panel.hidden) {
-        event.preventDefault()
-        this.closeSmojiControl(wrapper)
-        trigger.focus()
-      }
-    })
     panel.hidden = true
     wrapper.hidden = !this.formConfig.smoji.enabled
     wrapper.append(trigger, panel)
     this.smojiControls.add(wrapper)
+
+    let showPack: ((index: number) => void) | null = null
+    const tabsOf = (): HTMLButtonElement[] => Array.from(panel.querySelectorAll<HTMLButtonElement>('.ecoku-smoji-tab'))
+    const itemsOf = (): HTMLButtonElement[] => Array.from(panel.querySelectorAll<HTMLButtonElement>('.ecoku-smoji-item'))
+    const setRoving = (current: HTMLButtonElement | undefined): void => {
+      for (const control of [...tabsOf(), ...itemsOf()]) control.tabIndex = control === current ? 0 : -1
+    }
+    const moveTo = (target: HTMLButtonElement | undefined): void => {
+      if (!target) return
+      setRoving(target)
+      target.focus()
+    }
+    const rovingStop = (): HTMLButtonElement | undefined =>
+      [...tabsOf(), ...itemsOf()].find((control) => control.tabIndex === 0) ?? itemsOf()[0] ?? tabsOf()[0]
+    const gridColumns = (): number => {
+      const grid = panel.querySelector<HTMLElement>('.ecoku-smoji-grid')
+      const tracks = grid ? getComputedStyle(grid).gridTemplateColumns : ''
+      const count = tracks && tracks !== 'none' ? tracks.split(/\s+/).filter(Boolean).length : 0
+      // The default and structural stylesheets both lay the grid out in five columns.
+      return count || 5
+    }
+
+    wrapper.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !panel.hidden) {
+        event.preventDefault()
+        event.stopPropagation()
+        this.closeSmojiControl(wrapper)
+        trigger.focus()
+      }
+    })
+
+    panel.addEventListener('keydown', (event) => {
+      const target = event.target as HTMLElement
+      if (panel.hidden || event.isComposing || !STICKER_KEYS.includes(event.key)
+        || event.altKey || event.ctrlKey || event.metaKey) return
+      event.preventDefault()
+      const tabs = tabsOf()
+      const items = itemsOf()
+      const forward = getComputedStyle(panel).direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight'
+      const backward = forward === 'ArrowLeft' ? 'ArrowRight' : 'ArrowLeft'
+      // Focus on the panel itself (while loading, or after a pointer press) resumes the stop.
+      if (target === panel) {
+        moveTo(rovingStop())
+        return
+      }
+      const tabIndex = tabs.indexOf(target as HTMLButtonElement)
+      if (tabIndex >= 0) {
+        if (event.key === 'ArrowDown') {
+          moveTo(items[0])
+          return
+        }
+        const next = event.key === forward
+          ? tabs[(tabIndex + 1) % tabs.length]
+          : event.key === backward
+            ? tabs[(tabIndex - 1 + tabs.length) % tabs.length]
+            : event.key === 'Home'
+              ? tabs[0]
+              : event.key === 'End'
+                ? tabs[tabs.length - 1]
+                : undefined
+        // A pack tab is activated as focus reaches it.
+        if (next && next !== target) showPack?.(tabs.indexOf(next))
+        moveTo(next)
+        return
+      }
+      const index = items.indexOf(target as HTMLButtonElement)
+      if (index < 0) return
+      const columns = gridColumns()
+      const selectedTab = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true') ?? tabs[0]
+      const next = event.key === forward
+        ? items[Math.min(items.length - 1, index + 1)]
+        : event.key === backward
+          ? items[Math.max(0, index - 1)]
+          : event.key === 'ArrowDown'
+            ? items[index + columns]
+            : event.key === 'ArrowUp'
+              ? (index - columns >= 0 ? items[index - columns] : selectedTab)
+              : event.key === 'Home'
+                ? items[0]
+                : items[items.length - 1]
+      moveTo(next)
+    })
+
+    // Close when focus moves to another control. A missing relatedTarget (a window switch, a
+    // click on plain text) is left to the outside click.
+    panel.addEventListener('focusout', (event) => {
+      const next = event.relatedTarget
+      if (panel.hidden || !(next instanceof Element) || panel.contains(next)) return
+      if (next === trigger) {
+        // A press on 表情 toggles the panel through its own click; keyboard focus arriving on
+        // 表情 (Shift+Tab) shows as :focus-visible and closes the panel here.
+        window.setTimeout(() => {
+          let keyboard = false
+          try { keyboard = trigger.matches(':focus-visible') } catch { keyboard = false }
+          if (!panel.hidden && keyboard) this.closeSmojiControl(wrapper)
+        }, 0)
+        return
+      }
+      this.closeSmojiControl(wrapper)
+    })
 
     const populate = (manifest: SmojiManifest): void => {
       const tabs = createElement('div', 'ecoku-smoji-tabs')
@@ -1122,12 +1613,13 @@ export class CommentSurface {
       tabs.setAttribute('aria-label', this.messages.stickerPack)
       grid.setAttribute('role', 'tabpanel')
       grid.id = `${panel.id}-grid`
-      const showPack = (index: number): void => {
+      showPack = (index: number): void => {
         grid.replaceChildren()
         manifest.packs[index].items.forEach((item) => {
           const button = createElement('button', 'ecoku-smoji-item')
           button.type = 'button'
           button.title = item.label
+          button.tabIndex = -1
           const image = createElement('img')
           image.src = item.src
           image.alt = item.label
@@ -1137,42 +1629,35 @@ export class CommentSurface {
           button.append(image)
           button.addEventListener('click', () => {
             if (this.submissionBusy || textarea.disabled) return
-            const marker = smojiMarker(item)
             const start = textarea.selectionStart ?? textarea.value.length
             const end = textarea.selectionEnd ?? start
-            textarea.setRangeText(marker, start, end, 'end')
-            textarea.dispatchEvent(new Event('input', { bubbles: true }))
             this.closeSmojiControl(wrapper)
-            textarea.focus()
+            this.insertText(textarea, smojiMarker(item), start, end)
           })
           grid.append(button)
         })
         grid.setAttribute('aria-labelledby', `${panel.id}-tab-${index}`)
         Array.from(tabs.children).forEach((tab, tabIndex) => {
           tab.setAttribute('aria-selected', String(tabIndex === index))
-          ;(tab as HTMLButtonElement).tabIndex = tabIndex === index ? 0 : -1
         })
       }
       manifest.packs.forEach((pack, index) => {
         const tab = createElement('button', 'ecoku-smoji-tab', pack.label)
         tab.type = 'button'
+        tab.tabIndex = -1
         tab.setAttribute('role', 'tab')
         tab.id = `${panel.id}-tab-${index}`
         tab.setAttribute('aria-controls', grid.id)
-        tab.addEventListener('keydown', (event) => {
-          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-          event.preventDefault()
-          const next = event.key === 'Home' ? 0 : event.key === 'End' ? manifest.packs.length - 1
-            : (index + (event.key === 'ArrowLeft' ? -1 : 1) + manifest.packs.length) % manifest.packs.length
-          showPack(next)
-          ;(tabs.children[next] as HTMLButtonElement).focus()
+        tab.addEventListener('click', () => {
+          showPack?.(index)
+          setRoving(tab)
         })
-        tab.addEventListener('click', () => showPack(index))
         tabs.append(tab)
       })
       panel.replaceChildren(tabs, grid)
       panel.dataset.loaded = 'true'
       showPack(0)
+      setRoving(itemsOf()[0] ?? tabsOf()[0])
     }
 
     trigger.addEventListener('click', async () => {
@@ -1185,9 +1670,19 @@ export class CommentSurface {
       }
       panel.hidden = !opening
       trigger.setAttribute('aria-expanded', String(opening))
-      if (opening) panel.focus()
-      if (!opening || panel.dataset.loaded === 'true') return
-      panel.replaceChildren(createElement('p', 'ecoku-smoji-state', this.messages.loadingStickers))
+      if (!opening) return
+      if (panel.dataset.loaded === 'true') {
+        moveTo(rovingStop())
+        return
+      }
+      panel.focus()
+      panel.replaceChildren()
+      // A quick manifest never flashes a loading line.
+      const loadingTimer = window.setTimeout(() => {
+        if (panel.dataset.loaded !== 'true' && !panel.hasChildNodes()) {
+          panel.replaceChildren(createElement('p', 'ecoku-smoji-state', this.messages.loadingStickers))
+        }
+      }, BUSY_DELAY_MS)
       let pending: Promise<SmojiManifest> | null = null
       try {
         if (!this.smojiManifestPromise) {
@@ -1200,14 +1695,40 @@ export class CommentSurface {
         }
         pending = this.smojiManifestPromise
         const manifest = await pending
-        if (!this.destroyed && pending === this.smojiManifestPromise && this.smojiControls.has(wrapper)) populate(manifest)
+        if (!this.destroyed && pending === this.smojiManifestPromise && this.smojiControls.has(wrapper)) {
+          populate(manifest)
+          // Focus waiting on the panel moves to the first sticker once the packs arrive.
+          if (!panel.hidden && document.activeElement === panel) moveTo(rovingStop())
+        }
       } catch {
         if (pending !== this.smojiManifestPromise) return
         this.smojiManifestPromise = null
         if (!this.destroyed && this.smojiControls.has(wrapper)) panel.replaceChildren(createElement('p', 'ecoku-smoji-state', this.messages.stickerLoadFailed))
+      } finally {
+        window.clearTimeout(loadingTimer)
       }
     })
     return wrapper
+  }
+
+  // Inserts text so the browser's undo history keeps it (Ctrl+Z); older engines fall back to
+  // `setRangeText`, which cannot be undone.
+  private insertText(textarea: HTMLTextAreaElement, text: string, start: number, end: number): void {
+    textarea.focus()
+    textarea.setSelectionRange(start, end)
+    const before = textarea.value
+    let inserted = false
+    try {
+      inserted = typeof document.execCommand === 'function'
+        && document.activeElement === textarea
+        && document.execCommand('insertText', false, text)
+        && textarea.value !== before
+    } catch {
+      inserted = false
+    }
+    if (inserted) return
+    textarea.setRangeText(text, start, end, 'end')
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   private closeSmojiControl(control: HTMLElement): void {
@@ -1218,19 +1739,25 @@ export class CommentSurface {
     trigger.setAttribute('aria-expanded', 'false')
   }
 
+  private renderContent(target: HTMLElement, content: string): void {
+    const { enabled, manifestUrl, imageOrigin } = this.formConfig.smoji
+    renderSmojiContent(target, content, enabled, manifestUrl, imageOrigin, this.messages.stickerAlt)
+  }
+
   private clearRootContent(): void {
     this.rootContent.value = ''
     this.updateRootFormState()
     this.refreshRootPreview()
   }
 
-  private createPreviewControl(textarea: HTMLTextAreaElement): { button: HTMLButtonElement; preview: HTMLElement; refresh: () => void } {
+  private createPreviewControl(textarea: HTMLTextAreaElement, label: string): { button: HTMLButtonElement; preview: HTMLElement; refresh: () => void } {
     const button = createElement('button', 'ecoku-secondary-button ecoku-preview-trigger', this.messages.preview)
     const preview = createElement('div', 'ecoku-composer-preview')
     button.type = 'button'
     button.setAttribute('aria-pressed', 'false')
     preview.hidden = true
-    preview.setAttribute('aria-label', this.messages.commentPreview)
+    preview.setAttribute('role', 'region')
+    preview.setAttribute('aria-label', label)
 
     const render = (): void => {
       preview.replaceChildren()
@@ -1239,7 +1766,7 @@ export class CommentSurface {
         preview.textContent = this.messages.noPreview
         return
       }
-      renderSmojiContent(preview, content, this.formConfig.smoji.enabled, this.formConfig.smoji.manifestUrl, this.formConfig.smoji.imageOrigin)
+      this.renderContent(preview, content)
     }
     button.addEventListener('click', () => {
       const opening = preview.hidden
@@ -1257,57 +1784,28 @@ export class CommentSurface {
   private async handleRootSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault()
     if (this.submissionBusy || this.destroyed) return
-    const identityError = this.validateIdentity(true)
-    if (identityError) {
-      this.showRootIdentityError(identityError)
-      return
-    }
-    const contentError = this.validateContent(this.rootContent.value)
-    if (contentError) {
-      this.showInlineError(this.rootError, this.rootContent, contentError)
-      this.rootContent.focus()
-      return
-    }
+    if (!this.validateForSubmit(this.rootFields)) return
     const identity = this.identity()
     const draft = this.createDraft(this.rootContent.value, 0, identity)
-    await this.performSubmission(draft, identity, this.rootError, this.rootContent, this.rootSubmit, false)
+    await this.performSubmission(draft, identity, this.rootFields, false)
   }
 
   private async handleReplySubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault()
     const reply = this.activeReply
     if (!reply || this.submissionBusy || this.destroyed) return
+    if (!this.validateForSubmit(reply)) return
     const identity = this.identityFromControls(reply.nickname, reply.email, reply.website)
-    const identityError = this.validateIdentityControls(
-      identity,
-      reply.nickname,
-      reply.email,
-      reply.website,
-      true,
-    )
-    if (identityError) {
-      reply.error.textContent = identityError
-      reply.error.hidden = false
-      return
-    }
-    const contentError = this.validateContent(reply.textarea.value)
-    if (contentError) {
-      this.showInlineError(reply.error, reply.textarea, contentError)
-      reply.textarea.focus()
-      return
-    }
     this.setIdentityControls(this.nickname, this.email, this.website, identity)
     this.updateRootFormState()
     const draft = this.createDraft(reply.textarea.value, reply.parentId, identity)
-    await this.performSubmission(draft, identity, reply.error, reply.textarea, reply.submit, true)
+    await this.performSubmission(draft, identity, reply, true)
   }
 
   private async performSubmission(
     draft: CommentDraft,
     identity: IdentityDraft,
-    errorElement: HTMLParagraphElement,
-    contentElement: HTMLTextAreaElement,
-    submitButton: HTMLButtonElement,
+    fields: ComposerFields,
     reply: boolean,
   ): Promise<void> {
     if (this.submissionBusy) return
@@ -1318,18 +1816,20 @@ export class CommentSurface {
     const controller = new AbortController()
     this.submitController = controller
     const isCurrent = (): boolean => !this.destroyed && revision === this.pageRevision && this.submitController === controller
-    this.clearError(errorElement, contentElement)
-    this.setSubmissionControls(true, submitButton, reply)
+    this.clearFormError(fields)
+    this.setSubmissionControls(true, fields)
     this.root.setAttribute('aria-busy', 'true')
     const widget = reply ? this.activeReply?.widget : this.rootWidget
     let challengeAttempted = false
+    let postedId = 0
+    let unconfirmed = false
     try {
       if (this.formConfig.captcha.provider !== 'off') {
         let token = ''
         try { token = await widget?.waitForToken() ?? '' } catch { token = '' }
         if (!isCurrent()) return
         if (!token) {
-          this.showInlineError(errorElement, contentElement, this.messages.challengeRequired)
+          this.showFormMessage(fields, this.messages.challengeRequired)
           return
         }
         draft.captchaToken = token
@@ -1351,39 +1851,62 @@ export class CommentSurface {
           await saveVisitorIdentity(serverURL, siteId, savedIdentity)
         }).catch(() => {})
       }
+      postedId = submitted.data.id
       if (reply) {
         // The reload below replaces any list that was held back for this reply.
         this.deferredList = null
+        this.replyDrafts.delete(draft.parent ?? 0)
         this.closeReply(false)
       } else {
         this.clearRootContent()
       }
-      this.announce(reply ? this.messages.replySubmitted : this.messages.submitted)
-      // The new comment must appear even if a list request started before it was accepted:
-      // that request is replaced by a refresh of the same pending page and order, which
-      // includes it and, like any refresh, waits for an open reply draft.
-      await this.loadPage(this.viewTarget(), { refresh: true, force: true })
-      if (isCurrent()) {
-        if (reply) {
-          const refreshedTrigger = this.root.querySelector<HTMLButtonElement>(`[data-comment-id="${draft.parent}"] .ecoku-text-action`)
-          refreshedTrigger?.focus({ preventScroll: true })
-        } else {
-          this.rootContent.focus({ preventScroll: true })
-        }
-      }
+      this.setStatus(reply ? this.messages.replySubmitted : this.messages.submitted, 'posted')
+      // Re-read the thread and land on the page that holds the new comment in the current
+      // order; it is then scrolled into view, focused and highlighted. Nothing is rendered
+      // before the server returns it. The read replaces any list request or page change still
+      // in flight and, like any refresh, waits while another reply holds a draft.
+      const target = { around: postedId }
+      this.pendingTarget = target
+      await this.loadPage(target, { refresh: true, force: true, keepStatus: true })
     } catch (error) {
       if (!isCurrent()) return
-      this.showInlineError(errorElement, contentElement, this.submissionErrorMessage(error))
+      this.showFormMessage(fields, this.submissionErrorMessage(error))
+      unconfirmed = this.isUnconfirmed(error)
     } finally {
       if (isCurrent()) {
         if (challengeAttempted) widget?.reset()
         this.submitController = null
         this.submissionBusy = false
         this.root.removeAttribute('aria-busy')
-        this.setSubmissionControls(false, submitButton, reply)
+        this.setSubmissionControls(false, fields)
         this.updateRootFormState()
       }
     }
+    if (this.destroyed || revision !== this.pageRevision || this.submissionBusy) return
+    if (postedId) {
+      // The new comment holds focus once revealed; otherwise (a held or failed read) focus
+      // returns to where the visitor was writing.
+      if (document.activeElement === this.rowFor(postedId)) return
+      if (reply) {
+        this.root.querySelector<HTMLButtonElement>(`[data-comment-id="${draft.parent}"] > .ecoku-comment-row .ecoku-reply-action`)
+          ?.focus({ preventScroll: true })
+      } else {
+        this.rootContent.focus({ preventScroll: true })
+      }
+      return
+    }
+    // The comment may have been stored before the connection failed. One quiet read (never a
+    // resend) lets the visitor check, unless a reply draft is holding the list.
+    if (unconfirmed && !(this.activeReply && this.replyHasUnsavedInput(this.activeReply))) {
+      void this.loadPage(this.viewTarget(), { silent: true, refresh: true })
+    }
+  }
+
+  // A lost connection, an unreadable answer or a server error may come after the comment was
+  // stored, so the outcome is unknown.
+  private isUnconfirmed(error: unknown): boolean {
+    const message = this.submissionErrorMessage(error)
+    return message === this.messages.submitNetwork || message === this.messages.submit500
   }
 
   private createDraft(content: string, parent: number, identity: IdentityDraft): CommentDraft {
@@ -1397,7 +1920,7 @@ export class CommentSurface {
     return draft
   }
 
-  private setSubmissionControls(busy: boolean, submitButton: HTMLButtonElement, reply: boolean): void {
+  private setSubmissionControls(busy: boolean, fields: ComposerFields): void {
     this.nickname.disabled = busy
     this.email.disabled = busy
     this.website.disabled = busy
@@ -1414,13 +1937,20 @@ export class CommentSurface {
       this.activeReply.website.disabled = busy
       this.activeReply.textarea.disabled = busy
       for (const button of this.activeReply.form.querySelectorAll<HTMLButtonElement>('button')) {
-        button.disabled = busy
+        if (button !== this.activeReply.submit) button.disabled = busy
       }
     }
-    if (submitButton.isConnected) {
-      submitButton.textContent = busy ? this.messages.submitting : (reply ? this.messages.submitReply : this.messages.submitComment)
-      if (!busy && reply && this.activeReply) this.updateReplyFormState(this.activeReply)
-      else if (!busy) this.updateRootFormState()
+    // Submit buttons stay focusable while a post is in flight (aria-disabled + early return).
+    setAriaDisabled(this.rootSubmit, busy)
+    if (this.activeReply) setAriaDisabled(this.activeReply.submit, busy)
+    // A slow post swaps the label only after BUSY_DELAY_MS, so a quick one never flickers.
+    window.clearTimeout(fields.slowTimer)
+    if (busy) {
+      fields.slowTimer = window.setTimeout(() => {
+        if (this.submissionBusy) fields.submit.textContent = this.messages.submitting
+      }, BUSY_DELAY_MS)
+    } else {
+      fields.submit.textContent = fields === this.rootFields ? this.messages.submitComment : this.messages.submitReply
     }
   }
 
@@ -1473,43 +2003,6 @@ export class CommentSurface {
     website.value = identity.url
   }
 
-  private validateIdentityControls(
-    identity: IdentityDraft,
-    nickname: HTMLInputElement,
-    email: HTMLInputElement,
-    website: HTMLInputElement,
-    focus: boolean,
-  ): string | null {
-    for (const control of [nickname, email, website]) control.removeAttribute('aria-invalid')
-    if (!identity.username) {
-      nickname.setAttribute('aria-invalid', 'true')
-      if (focus) nickname.focus()
-      return this.messages.nicknameRequired
-    }
-    if (codePointLength(identity.username) > MAX_NICKNAME_LENGTH) {
-      nickname.setAttribute('aria-invalid', 'true')
-      if (focus) nickname.focus()
-      return this.messages.nicknameTooLong
-    }
-    const emailValid = this.looksLikeBloggerProofAttempt(identity)
-      || (!this.formConfig.emailRequired && identity.email === '')
-      || (identity.email !== '' && isEmailForClient(identity.email))
-    if (!emailValid) {
-      email.setAttribute('aria-invalid', 'true')
-      if (focus) email.focus()
-      return this.formConfig.emailRequired ? this.messages.emailRequiredInvalid : this.messages.emailInvalid
-    }
-    const websiteValid = this.looksLikeBloggerProofAttempt(identity)
-      || (!this.formConfig.websiteRequired && identity.url === '')
-      || (identity.url !== '' && Boolean(safeHTTPURL(identity.url)))
-    if (!websiteValid) {
-      website.setAttribute('aria-invalid', 'true')
-      if (focus) website.focus()
-      return this.formConfig.websiteRequired ? this.messages.websiteRequiredInvalid : this.messages.websiteInvalid
-    }
-    return null
-  }
-
   private looksLikeBloggerProofAttempt(identity: IdentityDraft): boolean {
     return this.formConfig.bloggerProofEnabled
       && Boolean(identity.username)
@@ -1526,22 +2019,8 @@ export class CommentSurface {
         || (identity.url !== '' && Boolean(safeHTTPURL(identity.url))))
   }
 
-  private identityIsValid(identity: IdentityDraft): boolean {
-    if (this.looksLikeBloggerProofAttempt(identity)) {
-      return codePointLength(identity.username) <= MAX_NICKNAME_LENGTH
-    }
-    return this.identityIsCompleteGuest(identity)
-  }
-
   private firstInvalidIdentityControl(reply: ActiveReply): HTMLInputElement | null {
-    const identity = this.identityFromControls(reply.nickname, reply.email, reply.website)
-    if (!identity.username || codePointLength(identity.username) > MAX_NICKNAME_LENGTH) return reply.nickname
-    if (this.looksLikeBloggerProofAttempt(identity)) return null
-    if (!((!this.formConfig.emailRequired && identity.email === '')
-      || (identity.email !== '' && isEmailForClient(identity.email)))) return reply.email
-    if (!((!this.formConfig.websiteRequired && identity.url === '')
-      || (identity.url !== '' && Boolean(safeHTTPURL(identity.url))))) return reply.website
-    return null
+    return [reply.nickname, reply.email, reply.website].find((control) => this.problemFor(reply, control) !== '') ?? null
   }
 
   private updateReplyIdentityMode(reply: ActiveReply): void {
@@ -1550,15 +2029,16 @@ export class CommentSurface {
     )
   }
 
+  // Shows the reply identity grid when the shared identity stops being complete. It never
+  // hides the grid, so fields are not taken away while the visitor uses them.
+  private revealReplyIdentityIfNeeded(reply: ActiveReply): void {
+    if (!this.identityIsCompleteGuest(this.identityFromControls(reply.nickname, reply.email, reply.website))) {
+      reply.identityGrid.hidden = false
+    }
+  }
+
   private updateReplyFormState(reply: ActiveReply): void {
-    const identity = this.identityFromControls(reply.nickname, reply.email, reply.website)
-    const length = codePointLength(reply.textarea.value)
-    const counter = reply.form.querySelector<HTMLElement>('.ecoku-character-count')
-    if (counter) counter.textContent = `${length}/${this.formConfig.lengthLimit}`
-    reply.submit.disabled = this.submissionBusy
-      || !this.identityIsValid(identity)
-      || !reply.textarea.value.trim()
-      || length > this.formConfig.lengthLimit
+    this.updateCounter(reply)
   }
 
   private syncReplyIdentityToRoot(reply: ActiveReply): void {
@@ -1571,16 +2051,6 @@ export class CommentSurface {
     return Boolean(reply.textarea.value.trim())
   }
 
-  private validateIdentity(focus: boolean): string | null {
-    return this.validateIdentityControls(
-      this.identity(),
-      this.nickname,
-      this.email,
-      this.website,
-      focus,
-    )
-  }
-
   private validateContent(value: string): string | null {
     if (!value.trim()) return this.messages.contentRequired
     if (codePointLength(value.trim()) > this.formConfig.lengthLimit) return this.messages.contentTooLong(this.formConfig.lengthLimit)
@@ -1588,30 +2058,132 @@ export class CommentSurface {
   }
 
   private updateRootFormState(): void {
-    const length = codePointLength(this.rootContent.value)
-    this.characterCount.textContent = `${length}/${this.formConfig.lengthLimit}`
-    this.rootSubmit.disabled = this.submissionBusy
-      || !this.identityIsValid(this.identity())
-      || !this.rootContent.value.trim()
-      || length > this.formConfig.lengthLimit
+    this.updateCounter(this.rootFields)
   }
 
-  private showRootIdentityError(message: string): void {
-    this.rootError.textContent = message
-    this.rootError.hidden = false
+  // The counter counts trimmed text by code point, as validation and the server do. Over the
+  // limit it says by how much, so the state is not carried by colour alone.
+  private updateCounter(fields: ComposerFields): void {
+    const limit = this.formConfig.lengthLimit
+    const length = codePointLength(fields.textarea.value.trim())
+    const over = length - limit
+    fields.counter.textContent = over > 0 ? this.messages.overLimit(over) : `${length}/${limit}`
+    if (over > 0) fields.counter.dataset.over = 'true'
+    else delete fields.counter.dataset.over
   }
 
-  private showInlineError(error: HTMLParagraphElement, control: HTMLElement, message: string): void {
-    error.textContent = message
-    error.hidden = false
+  /* Validation: problems are reported late (on submit, or on blur for a non-empty email or
+     website) and cleared early (as soon as the field becomes valid). */
+
+  // The problem with one field of a composer, or '' when it is fine.
+  private problemFor(fields: ComposerFields, control: HTMLElement): string {
+    if (control === fields.textarea) return this.validateContent(fields.textarea.value) ?? ''
+    const identity = this.identityFromControls(fields.nickname, fields.email, fields.website)
+    if (control === fields.nickname) {
+      if (!identity.username) return this.messages.nicknameRequired
+      return codePointLength(identity.username) > MAX_NICKNAME_LENGTH ? this.messages.nicknameTooLong : ''
+    }
+    // A nickname alone is the blogger passphrase form when the site has one configured.
+    if (this.looksLikeBloggerProofAttempt(identity)) return ''
+    if (control === fields.email) {
+      const valid = (!this.formConfig.emailRequired && identity.email === '')
+        || (identity.email !== '' && isEmailForClient(identity.email))
+      if (valid) return ''
+      return this.formConfig.emailRequired ? this.messages.emailRequiredInvalid : this.messages.emailInvalid
+    }
+    if (control === fields.website) {
+      const valid = (!this.formConfig.websiteRequired && identity.url === '')
+        || (identity.url !== '' && Boolean(safeHTTPURL(identity.url)))
+      if (valid) return ''
+      return this.formConfig.websiteRequired ? this.messages.websiteRequiredInvalid : this.messages.websiteInvalid
+    }
+    return ''
+  }
+
+  // Reports the first problem in field order: the error line shows it, the field is marked
+  // aria-invalid and takes focus. Returns whether the composer may be sent.
+  private validateForSubmit(fields: ComposerFields): boolean {
+    const controls: HTMLElement[] = [fields.nickname, fields.email, fields.website, fields.textarea]
+    const problems = controls
+      .map((control) => ({ control, message: this.problemFor(fields, control) }))
+      .filter((problem) => problem.message)
+    for (const control of controls) {
+      if (!problems.some((problem) => problem.control === control)) control.removeAttribute('aria-invalid')
+    }
+    if (problems.length === 0) {
+      this.clearFormError(fields)
+      return true
+    }
+    const [first] = problems
+    const reply = this.activeReply
+    if (reply === fields && first.control !== reply.textarea) reply.identityGrid.hidden = false
+    this.showProblem(fields, first.control, first.message)
+    first.control.focus()
+    return false
+  }
+
+  private onFieldInput(fields: ComposerFields, control: HTMLElement): void {
+    if (control === fields.textarea) this.updateCounter(fields)
+    // A shown problem goes away as soon as its field is valid; identity fields depend on each
+    // other (the passphrase form), so every marked field is checked again.
+    for (const marked of [fields.nickname, fields.email, fields.website, fields.textarea]) {
+      if (marked.getAttribute('aria-invalid') === 'true' && !this.problemFor(fields, marked)) this.clearProblem(fields, marked)
+    }
+  }
+
+  private onFieldBlur(fields: ComposerFields, control: HTMLInputElement): void {
+    if (control.disabled) return
+    // Forgiving input: a website gets https:// when it has no scheme, an email loses spaces.
+    const normalized = control === fields.website ? normalizeWebsite(control.value) : control.value.trim()
+    if (normalized !== control.value) {
+      control.value = normalized
+      // Keeps a reply's shared identity in step with the root composer.
+      control.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    if (!control.value) return
+    const message = this.problemFor(fields, control)
+    if (message) this.showProblem(fields, control, message)
+    else this.clearProblem(fields, control)
+  }
+
+  // Ctrl/Cmd+Enter in a composer's textarea sends that composer; there are no page-wide keys.
+  private bindComposerKeys(fields: ComposerFields): void {
+    for (const control of [fields.email, fields.website]) {
+      control.addEventListener('blur', () => this.onFieldBlur(fields, control))
+    }
+    fields.textarea.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing) return
+      event.preventDefault()
+      if (typeof fields.form.requestSubmit === 'function') fields.form.requestSubmit()
+      else fields.form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))
+    })
+  }
+
+  // A field problem: only content and identity validation marks a field aria-invalid.
+  private showProblem(fields: ComposerFields, control: HTMLElement, message: string): void {
     control.setAttribute('aria-invalid', 'true')
-    error.focus({ preventScroll: true })
+    fields.error.textContent = message
+    fields.error.hidden = false
+    fields.errorFor = control
   }
 
-  private clearError(error: HTMLParagraphElement, control: HTMLElement): void {
-    error.textContent = ''
-    error.hidden = true
+  private clearProblem(fields: ComposerFields, control: HTMLElement): void {
     control.removeAttribute('aria-invalid')
+    if (fields.errorFor === control) this.clearFormError(fields)
+  }
+
+  // A submission outcome (verification, network, rate limit, server): no field is at fault.
+  private showFormMessage(fields: ComposerFields, message: string): void {
+    fields.error.textContent = message
+    fields.error.hidden = false
+    fields.errorFor = null
+    if (fields.error.isConnected) fields.error.focus({ preventScroll: true })
+  }
+
+  private clearFormError(fields: ComposerFields): void {
+    fields.error.textContent = ''
+    fields.error.hidden = true
+    fields.errorFor = null
   }
 
   private submissionErrorMessage(error: unknown): string {
@@ -1627,11 +2199,21 @@ export class CommentSurface {
     return error.status >= 400 && error.status < 500 ? this.messages.submit400 : this.messages.submitNetwork
   }
 
-  private announce(message: string): void {
+  // The status line speaks through a live region; it is emptied first so a repeated message
+  // is announced again.
+  private setStatus(message: string, kind: StatusKind): void {
+    const token = ++this.statusToken
+    this.statusKind = kind
     this.statusLine.textContent = ''
     queueMicrotask(() => {
-      if (!this.destroyed) this.statusLine.textContent = message
+      if (!this.destroyed && token === this.statusToken) this.statusLine.textContent = message
     })
+  }
+
+  private clearStatus(): void {
+    this.statusToken += 1
+    this.statusKind = null
+    this.statusLine.textContent = ''
   }
 
   private abortRequests(): void {
@@ -1642,7 +2224,8 @@ export class CommentSurface {
     this.submitController = null
     this.listBusy = false
     this.submissionBusy = false
+    this.setListLoading(false)
     this.root.removeAttribute('aria-busy')
-    this.setSubmissionControls(false, this.rootSubmit, false)
+    this.setSubmissionControls(false, this.rootFields)
   }
 }

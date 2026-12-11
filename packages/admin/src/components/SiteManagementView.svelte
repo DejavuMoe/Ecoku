@@ -7,20 +7,24 @@
   import SaveBar from './SaveBar.svelte'
   import ListInput from './ListInput.svelte'
   import AdminIcon from './AdminIcon.svelte'
+  import SettingsState from './SettingsState.svelte'
+  import SettingsNotice from './SettingsNotice.svelte'
   import { normalizeSmojiImageOrigin } from '../smoji'
   import { MAX_SITE_ORIGINS, invalidItemCount, normalizeItems } from '../listInput'
+  import { messages, saveFailedText } from '../messages'
 
   const store = useAdminStore()
 
   let creating = $state(false)
   let baseline = $state('')
-  let dirty = $derived.by(() => creating || JSON.stringify(draft) !== baseline)
   let errors = $state<Record<string, string>>({})
   // Each allowed origin that needs fixing counts once in the save bar; its message sits under the item.
   let invalidOrigins = $state(0)
   // Changing the key gives the origin list fresh rows whenever a site is loaded or a new one is started.
   let listKey = $state(0)
-  let originsInput = $state<{ reveal: () => void } | null>(null)
+  let originsInput = $state<{ reveal: () => void; shownIssueCount: () => number } | null>(null)
+  // While a save runs, a refreshed site list must not overwrite what is being typed.
+  let savingSite = false
   const defaults = (): SiteWrite => ({
     id: '',
     siteUrl: '',
@@ -43,36 +47,50 @@
     bloggerPassphraseSet: false,
     revision: 0
   })
+  const fields = Object.keys(defaults()) as (keyof SiteWrite)[]
+  // The form's value in one fixed shape, so a saved site and the draft compare field by field.
+  const serialize = (value: SiteWrite) => JSON.stringify(fields.map((key) => value[key]))
+  const fromSite = (site: SiteSummary): SiteWrite => ({
+    ...defaults(),
+    ...Object.fromEntries(fields.filter((key) => key in site).map((key) => [key, site[key as keyof SiteSummary]])),
+    allowedOrigins: [...site.allowedOrigins],
+    bloggerPassphrase: ''
+  })
   let draft = $state<SiteWrite>(defaults())
+  let dirty = $derived.by(() => creating || serialize(draft) !== baseline)
+  // The site list is read before the form is shown; a new site needs no list.
+  let ready = $derived(creating || store.sites.length > 0 || store.sitesLoaded)
   const clearErrors = () => {
     Object.keys(errors).forEach((key) => delete errors[key])
     invalidOrigins = 0
   }
   function applySite(site: SiteSummary | null) {
     if (!site) {
-      if (!store.siteBusy) startCreating()
-      else baseline = JSON.stringify(draft)
+      if (!store.sitesLoading && store.sitesLoaded) startCreating()
+      else baseline = serialize(draft)
       return
     }
     creating = false
-    Object.assign(draft, { ...site, allowedOrigins: [...site.allowedOrigins], bloggerPassphrase: '' })
+    Object.assign(draft, fromSite(site))
     clearErrors()
     listKey++
-    baseline = JSON.stringify(draft)
+    baseline = serialize(draft)
   }
   applySite(store.selectedSite)
 
+  // A site read again from the server replaces the form only when it holds no unsaved changes.
   $effect.pre(() => {
     const site = store.selectedSite
     untrack(() => {
-      if (!creating) applySite(site)
+      if (!creating && !savingSite && !dirty) applySite(site)
     })
   })
 
   $effect.pre(() => {
-    const busy = store.siteBusy
+    const loading = store.sitesLoading
+    const loaded = store.sitesLoaded
     untrack(() => {
-      if (!busy && !store.selectedSite && !creating && !store.siteMessage) startCreating()
+      if (!loading && loaded && !store.selectedSite && !creating && !store.siteMessage) startCreating()
     })
   })
 
@@ -80,8 +98,8 @@
     const request = store.createSiteRequest
     untrack(() => {
       if (request > 0) {
-        startCreating()
         store.consumeCreateSiteRequest()
+        void startCreating(true)
       }
     })
   })
@@ -90,6 +108,12 @@
     const changed = dirty
     untrack(() => store.setDirty('sites', changed))
   })
+  $effect(() =>
+    store.registerForm({
+      save: () => void submit(),
+      discard: () => discardChanges(false)
+    })
+  )
   onDestroy(() => store.setDirty('sites', false))
 
   $effect.pre(() => {
@@ -98,25 +122,136 @@
       if (count) delete errors.origins
     })
   })
-  function startCreating() {
+  async function focusHeading() {
+    await tick()
+    document.getElementById('sites-title')?.focus()
+  }
+  async function startCreating(focus = false) {
     creating = true
     Object.assign(draft, defaults())
     clearErrors()
+    store.siteSaveError = ''
+    store.siteConflict = false
     listKey++
+    if (focus) {
+      await tick()
+      document.getElementById('site-id')?.focus()
+    }
   }
-  function cancelCreating() {
+  // Leaving a new site returns to the site it was started from; with no site at all there is nothing to show here.
+  function cancelCreating(navigate = true) {
     const site = store.selectedSite ?? store.sites[0]
     if (site) applySite(site)
     else {
       creating = false
       store.setDirty('sites', false)
-      void store.switchView('comments')
+      if (navigate) void store.switchView('comments')
     }
+  }
+  function discardChanges(focus = true) {
+    store.siteSaveError = ''
+    store.siteConflict = false
+    const hadSites = Boolean(store.selectedSite ?? store.sites[0])
+    if (creating) cancelCreating(focus)
+    else applySite(store.selectedSite)
+    // The save bar has gone; focus moves to the page title instead of falling to <body>.
+    if (focus && hadSites) void focusHeading()
   }
   async function chooseSite(id: string) {
     creating = false
+    store.siteSaveError = ''
+    store.siteConflict = false
     await store.selectSite(id)
     applySite(store.selectedSite)
+  }
+  // Every problem in the form, without changing it. Text fields are judged as they will be saved (trimmed).
+  function collectErrors(): Record<string, string> {
+    const found: Record<string, string> = {}
+    const value = {
+      id: draft.id.trim(),
+      siteUrl: draft.siteUrl.trim(),
+      name: draft.name.trim(),
+      placeholder: draft.placeholder.trim(),
+      emptyMessage: draft.emptyMessage.trim(),
+      smojiManifestUrl: draft.smojiManifestUrl.trim(),
+      bloggerNickname: draft.bloggerNickname.trim(),
+      bloggerEmail: draft.bloggerEmail.trim(),
+      bloggerBadge: draft.bloggerBadge.trim(),
+      bloggerPassphrase: (draft.bloggerPassphrase || '').trim()
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value.id)) found.id = '站点 ID 格式无效'
+    try {
+      const url = new URL(value.siteUrl)
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.href.includes('?') ||
+        url.href.includes('#')
+      )
+        throw new Error()
+    } catch {
+      found.siteUrl = '站点 URL 格式无效'
+    }
+    if ([...value.name].length > 120 || /[\r\n]/.test(value.name)) found.name = '站点名称不能超过 120 个字符'
+    if (!draft.allowedOrigins.length) found.origins = '至少填写一个允许来源'
+    if (!value.placeholder || [...value.placeholder].length > 80 || /[\r\n]/.test(value.placeholder))
+      found.placeholder = '评论占位文案需为 1 至 80 个字符'
+    if (!Number.isInteger(draft.commentLimit) || draft.commentLimit < 1 || draft.commentLimit > 10000)
+      found.commentLimit = '评论长度上限需为 1 至 10000'
+    if (!value.emptyMessage || [...value.emptyMessage].length > 240)
+      found.emptyMessage = '无评论文案需为 1 至 240 个字符'
+    if (value.smojiManifestUrl) {
+      try {
+        const url = new URL(value.smojiManifestUrl)
+        const loopback = ['localhost', '[::1]'].includes(url.hostname) || /^127\.\d+\.\d+\.\d+$/.test(url.hostname)
+        if (
+          (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+          url.username ||
+          url.password ||
+          url.href.includes('?') ||
+          url.href.includes('#')
+        )
+          throw new Error()
+      } catch {
+        found.smojiManifestUrl = '清单 URL 无效；生产环境需使用 HTTPS'
+      }
+    } else if (draft.smojiEnabled) found.smojiManifestUrl = '启用表情包时必须填写清单 URL'
+    try {
+      normalizeSmojiImageOrigin(draft.smojiImageOrigin)
+    } catch {
+      found.smojiImageOrigin = '图片来源无效；请填写 HTTPS 来源，不含路径'
+    }
+    if (Boolean(value.bloggerNickname) !== Boolean(value.bloggerEmail)) {
+      found.bloggerIdentity = '博主昵称与邮箱需同时填写'
+    } else if (
+      value.bloggerNickname &&
+      ([...value.bloggerNickname].length > 80 || /[\r\n]/.test(value.bloggerNickname))
+    ) {
+      found.bloggerNickname = '博主昵称不能超过 80 个字符'
+    } else if (
+      value.bloggerEmail &&
+      (value.bloggerEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.bloggerEmail))
+    ) {
+      found.bloggerEmail = '博主邮箱格式无效'
+    }
+    if (!value.bloggerNickname && value.bloggerPassphrase) {
+      found.bloggerIdentity = '博主口令需要同时填写昵称和邮箱'
+    } else if (value.bloggerNickname && !value.bloggerPassphrase && (creating || !draft.bloggerPassphraseSet)) {
+      found.bloggerPassphrase = '启用博主身份时必须设置口令'
+    } else if (
+      value.bloggerPassphrase &&
+      ([...value.bloggerPassphrase].length < 12 ||
+        [...value.bloggerPassphrase].length > 80 ||
+        new TextEncoder().encode(value.bloggerPassphrase).length > 72 ||
+        /[\r\n]/.test(value.bloggerPassphrase))
+    ) {
+      found.bloggerPassphrase = '博主口令需为 12 至 80 个字符，UTF-8 编码不超过 72 字节'
+    }
+    if ([...value.bloggerBadge].length > 16 || /[\r\n]/.test(value.bloggerBadge)) {
+      found.bloggerBadge = '评论区标志不能超过 16 个字符'
+    }
+    return found
   }
   function validate() {
     clearErrors()
@@ -130,111 +265,102 @@
     draft.bloggerEmail = draft.bloggerEmail.trim()
     draft.bloggerBadge = draft.bloggerBadge.trim()
     draft.bloggerPassphrase = (draft.bloggerPassphrase || '').trim()
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(draft.id)) errors.id = '站点 ID 格式无效'
-    try {
-      const url = new URL(draft.siteUrl)
-      if (
-        !['http:', 'https:'].includes(url.protocol) ||
-        url.username ||
-        url.password ||
-        url.href.includes('?') ||
-        url.href.includes('#')
-      )
-        throw new Error()
-    } catch {
-      errors.siteUrl = '站点 URL 格式无效'
-    }
-    if ([...draft.name].length > 120 || /[\r\n]/.test(draft.name)) errors.name = '站点名称不能超过 120 个字符'
-    if (!draft.allowedOrigins.length) errors.origins = '至少填写一个允许来源'
-    originsInput?.reveal()
-    invalidOrigins = invalidItemCount('origin', draft.allowedOrigins)
-    if (!draft.placeholder || [...draft.placeholder].length > 80 || /[\r\n]/.test(draft.placeholder))
-      errors.placeholder = '评论占位文案需为 1 至 80 个字符'
-    if (!Number.isInteger(draft.commentLimit) || draft.commentLimit < 1 || draft.commentLimit > 10000)
-      errors.commentLimit = '评论长度上限需为 1 至 10000'
-    if (!draft.emptyMessage || [...draft.emptyMessage].length > 240)
-      errors.emptyMessage = '无评论文案需为 1 至 240 个字符'
-    if (draft.smojiManifestUrl) {
-      try {
-        const url = new URL(draft.smojiManifestUrl)
-        const loopback = ['localhost', '[::1]'].includes(url.hostname) || /^127\.\d+\.\d+\.\d+$/.test(url.hostname)
-        if (
-          (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
-          url.username ||
-          url.password ||
-          url.href.includes('?') ||
-          url.href.includes('#')
-        )
-          throw new Error()
-      } catch {
-        errors.smojiManifestUrl = '清单 URL 无效；生产环境需使用 HTTPS'
-      }
-    } else if (draft.smojiEnabled) errors.smojiManifestUrl = '启用表情包时必须填写清单 URL'
     try {
       draft.smojiImageOrigin = normalizeSmojiImageOrigin(draft.smojiImageOrigin)
     } catch {
-      errors.smojiImageOrigin = '图片来源无效；请填写 HTTPS 来源，不含路径'
+      /* reported below */
     }
-    if (Boolean(draft.bloggerNickname) !== Boolean(draft.bloggerEmail)) {
-      errors.bloggerIdentity = '博主昵称与邮箱需同时填写'
-    } else if (
-      draft.bloggerNickname &&
-      ([...draft.bloggerNickname].length > 80 || /[\r\n]/.test(draft.bloggerNickname))
-    ) {
-      errors.bloggerNickname = '博主昵称不能超过 80 个字符'
-    } else if (
-      draft.bloggerEmail &&
-      (draft.bloggerEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.bloggerEmail))
-    ) {
-      errors.bloggerEmail = '博主邮箱格式无效'
-    }
-    if (!draft.bloggerNickname && draft.bloggerPassphrase) {
-      errors.bloggerIdentity = '博主口令需要同时填写昵称和邮箱'
-    } else if (draft.bloggerNickname && !draft.bloggerPassphrase && (creating || !draft.bloggerPassphraseSet)) {
-      errors.bloggerPassphrase = '启用博主身份时必须设置口令'
-    } else if (
-      draft.bloggerPassphrase &&
-      ([...draft.bloggerPassphrase].length < 12 ||
-        [...draft.bloggerPassphrase].length > 80 ||
-        new TextEncoder().encode(draft.bloggerPassphrase).length > 72 ||
-        /[\r\n]/.test(draft.bloggerPassphrase))
-    ) {
-      errors.bloggerPassphrase = '博主口令需为 12 至 80 个字符，UTF-8 编码不超过 72 字节'
-    }
-    if ([...draft.bloggerBadge].length > 16 || /[\r\n]/.test(draft.bloggerBadge)) {
-      errors.bloggerBadge = '评论区标志不能超过 16 个字符'
-    }
+    Object.assign(errors, collectErrors())
+    originsInput?.reveal()
+    invalidOrigins = invalidItemCount('origin', draft.allowedOrigins)
     return Object.keys(errors).length === 0 && invalidOrigins === 0
+  }
+  // Once a field shows an error it is checked again on every change and clears as soon as the value is
+  // valid; the save bar's count follows at once.
+  function recheck() {
+    if (!Object.keys(errors).length && !invalidOrigins) return
+    const fresh = collectErrors()
+    for (const key of Object.keys(errors)) {
+      if (fresh[key]) errors[key] = fresh[key]
+      else delete errors[key]
+    }
+    if (invalidOrigins) invalidOrigins = originsInput?.shownIssueCount() ?? 0
   }
   let siteForm = $state<HTMLFormElement | null>(null)
   let errorCount = $derived.by(() => Object.keys(errors).length + invalidOrigins)
   async function submit() {
+    if (store.siteSaving) return
     if (!validate()) {
       await tick()
       siteForm?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
       return
     }
-    const saved = await store.saveSite(
-      { ...draft, allowedOrigins: normalizeItems('origin', draft.allowedOrigins) },
-      creating
-    )
-    if (saved) applySite(saved)
+    const sent = serialize(draft)
+    const sentPassphrase = draft.bloggerPassphrase
+    const wasCreating = creating
+    savingSite = true
+    let saved: SiteSummary | null = null
+    try {
+      saved = await store.saveSite({ ...draft, allowedOrigins: normalizeItems('origin', draft.allowedOrigins) }, creating)
+    } finally {
+      savingSite = false
+    }
+    if (!saved) return
+    if (serialize(draft) === sent) {
+      applySite(saved)
+      void focusHeading()
+      return
+    }
+    // Edits typed while the save ran stay; the saved version becomes what they are compared with.
+    creating = false
+    if (wasCreating) draft.id = saved.id
+    draft.revision = saved.revision
+    draft.bloggerPassphraseSet = saved.bloggerPassphraseSet
+    if (draft.bloggerPassphrase === sentPassphrase) draft.bloggerPassphrase = ''
+    baseline = serialize(fromSite(saved))
   }
+  // 「载入最新版本」 drops local edits after the usual question; 「继续编辑」 keeps them (the next save still
+  // meets the newer version until the latest one is loaded).
+  function loadLatest() {
+    store.requestNavigation(
+      async () => {
+        store.siteSaveError = ''
+        store.siteConflict = false
+        await store.loadSites(false)
+        if (store.siteMessage) return
+        applySite(store.selectedSite)
+        store.notify(messages.latestLoaded)
+        void focusHeading()
+      },
+      { copy: messages.loadLatestCopy }
+    )
+  }
+  function keepEditing() {
+    store.siteSaveError = ''
+    store.siteConflict = false
+    void focusHeading()
+  }
+  let saveErrors = $derived(store.siteSaveError ? [saveFailedText('site', store.siteSaveError)] : [])
 </script>
 
 <section aria-labelledby="sites-title" class="view">
   <header class="page-head layout">
     <div class="in-margin head-margin">
-      <SitePicker {creating} onselect={(id) => store.requestNavigation(() => chooseSite(id))} />
+      <SitePicker
+        {creating}
+        onselect={(id) => {
+          // The site already shown is not a change.
+          if (id !== store.selectedSiteId) store.requestNavigation(() => chooseSite(id))
+        }}
+      />
     </div>
     <div class="in-main head-main">
       <div class="title-row">
         <h1 id="sites-title" tabindex="-1" class="page-title">{creating ? '新增站点' : '站点设置'}</h1>
         <div class="head-tools">
-          {#if !creating}<button
-              disabled={store.siteBusy}
+          {#if !creating && ready}<button
               onclick={() => {
-                store.requestNavigation(startCreating)
+                store.requestNavigation(() => startCreating(true))
               }}
               id="new-site-button"
               type="button"
@@ -245,21 +371,34 @@
       <p class="page-lede">每个接入评论区的网站对应一个站点。</p>
     </div>
   </header>
-  <div class="layout page-note">
-    {#if store.siteMessage}<p role="alert" class="in-main notice notice-error">{store.siteMessage}</p>{/if}
-  </div>
-  <form
+  <SettingsNotice
+    conflict={store.siteConflict}
+    errors={store.siteSaveError ? saveErrors : ready && store.siteMessage ? [store.siteMessage] : []}
+    onlatest={loadLatest}
+    onkeep={keepEditing}
+  />
+  <SettingsState
+    heading="sites-title"
+    loading={store.sitesLoading}
+    message={store.siteMessage}
+    {ready}
+    onretry={() => store.loadSites(false)}
+  />
+  {#if ready}<form
     bind:this={siteForm}
     onsubmit={(event) => {
       event.preventDefault()
       submit()
     }}
     id="site-form"
+    oninput={recheck}
+    onchange={recheck}
+    onfocusout={recheck}
     novalidate
     aria-labelledby="sites-title"
     class="doc"
   >
-    <fieldset disabled={store.siteBusy}>
+    <fieldset>
       <section aria-labelledby="sec-basic" class="doc-section layout">
         <div class="in-margin section-margin">
           <h2 id="sec-basic">基本信息</h2>
@@ -612,14 +751,15 @@
         </div>
       </section>
     </fieldset>
-  </form>
-  {#if dirty}<SaveBar
-      busy={store.siteBusy}
+  </form>{/if}
+  {#if dirty && ready}<SaveBar
+      busy={store.siteSaving}
       {errorCount}
+      errors={saveErrors}
       status={creating ? '新站点尚未创建' : '有未保存的修改'}
       saveLabel={creating ? '创建站点' : '保存站点'}
       discardLabel={creating ? '取消' : '撤销修改'}
       onsave={submit}
-      ondiscard={cancelCreating}
+      ondiscard={discardChanges}
     />{/if}
 </section>

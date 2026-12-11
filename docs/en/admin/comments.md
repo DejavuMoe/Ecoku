@@ -12,6 +12,8 @@ The **Comments** page has two tabs, **Published** and **Deleted**, with 20 comme
 
 **View original comment** opens the post in a new tab and jumps to that comment.
 
+Comments longer than about 12 lines are folded: **Show all** expands one and **Show less** folds it again. Nothing is folded while searching.
+
 ## Search comments {#search}
 
 When there are many comments, use the search box to the right of **Published** and **Deleted**. A search covers the current site and the current tab only:
@@ -22,6 +24,8 @@ When there are many comments, use the search box to the right of **Published** a
 - A deleted comment keeps only its post title, page key and number, so only those three can find it.
 
 The search runs once you pause typing, or at once when you press Enter. Press Esc or the clear button at the right of the search box to see all comments again. While searching, the heading and both tab counts show matching comments only, and each match is highlighted. Changing pages, the sort order or the tab, and refreshing keep the search; switching sites clears it.
+
+When the current tab has no matches but the other one does, the results show **N matches in deleted** (or **in published**); click it to switch tabs with the same search.
 
 ## Delete comments {#delete}
 

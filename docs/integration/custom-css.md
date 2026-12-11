@@ -48,20 +48,22 @@
 | `--ecoku-code-bg` | `var(--code-bg, #ece7de)` | 默认样式未使用，留给自定义样式 |
 | `--ecoku-accent` | 朱砂色 `#c8553a` 与 `--ecoku-primary` 混合 | 博主标志、链接悬停 |
 | `--ecoku-danger` | `var(--ecoku-accent)` | 表单错误提示与无效字段 |
-| `--ecoku-focus` | `--ecoku-primary` 的 40% 透明度 | 键盘焦点框；设为 `transparent` 可隐藏 |
+| `--ecoku-focus` | `var(--ecoku-primary)` | 2px 键盘焦点框（Cap 复选框使用它的 40% 透明度）；设为 `transparent` 可隐藏 |
 | `--ecoku-radius` | `6px` | 卡片、菜单、面板、按钮圆角 |
 | `--ecoku-radius-sm` | `3px` | 菜单项、表情格、复选框圆角 |
 | `--ecoku-shadow` | 浅色双层阴影 | 排序菜单与表情面板 |
 | `--ecoku-font-mono` | Maple Mono，回退到系统等宽字体 | 时间、`[+]` / `[-]`、字数、页码 |
 | `--ecoku-font-size` | `15px` | 正文与输入框 |
 | `--ecoku-font-size-small` | `13px` | 元信息、标签、按钮 |
-| `--ecoku-font-size-title` | `22px`（窄屏 `20px`） | 「N 条评论」标题 |
-| `--ecoku-thread-indent` | `22px`（窄屏 `14px`） | 每级回复的缩进，第四级之后不再增加 |
+| `--ecoku-font-size-title` | `22px`（窄版 `20px`） | 「N 条评论」标题 |
+| `--ecoku-thread-indent` | `22px`（窄版 `14px`） | 每级回复的缩进，第四级之后不再增加 |
 | `--ecoku-thread-line` | `--ecoku-border` 与 `--ecoku-theme` 混合的不透明色 | 回复连线颜色 |
 | `--ecoku-thread-line-width` | `2px` | 回复连线粗细 |
-| `--ecoku-thread-x` | `6px`（窄屏 `4px`） | 竖线距父评论作者行起点的距离 |
-| `--ecoku-thread-gap` | `5px`（窄屏 `3px`） | 拐角末端与回复作者名之间的空隙 |
-| `--ecoku-thread-radius` | `8px`（窄屏 `6px`） | 拐角圆角 |
+| `--ecoku-thread-x` | `6px`（窄版 `4px`） | 竖线距父评论作者行起点的距离 |
+| `--ecoku-thread-gap` | `5px`（窄版 `3px`） | 拐角末端与回复作者名之间的空隙 |
+| `--ecoku-thread-radius` | `8px`（窄版 `6px`） | 拐角圆角 |
+
+「窄版」指评论区自身宽度不超过 620px，包括手机屏幕和宽屏页面上的窄栏。在 `.ecoku-comments` 上设置的值在任何宽度下都生效。
 
 回复连线只画在第二至第四级回复和父评论之间：每条回复用一个圆角拐角连到自己的作者行，后面还有同级回复时竖线才继续往下。更深的回复不再画线，用「@昵称」标明回复对象。
 
@@ -89,7 +91,7 @@ HTML 加载器会自动插入这个样式表。直接用 SDK 时要自己引入�
 
 写样式时可以参考默认样式的这些约定：
 
-- 回复缩进每级 22px，窄屏（≤ 620px）14px，最多 3 级。元素上的 `--ecoku-depth`（0～3）给出当前层级。
+- 回复缩进每级 22px，窄版 14px，最多 3 级。元素上的 `--ecoku-depth`（0～3）给出当前层级。
 - 折叠按钮 `[+]` / `[-]` 固定宽度 `3ch`，切换时同一行的内容不会移动。
 - 昵称、时间、折叠按钮和「回复」在同一行，按基线对齐。
 - Turnstile 组件宽度不超过 300px，Cap 组件为 260×58px。

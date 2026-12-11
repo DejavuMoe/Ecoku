@@ -13,6 +13,7 @@
   import type { CaptchaPublicConfig, LoginConfig, MainView } from './types'
   import { mountChallenge, type ChallengeWidget } from './captcha'
   import { messages } from './messages'
+  import { parseRoute, routeHash, writeRoute } from './route'
   import {
     adminLocale,
     adminText,
@@ -49,9 +50,16 @@
   let loginWidget: ChallengeWidget | null = null
   let discardDialog = $state<HTMLDialogElement | null>(null)
   let navigationBusy = $derived.by(
-    () => Boolean(store.dirtyView) && (store.siteBusy || store.notificationBusy || store.captchaBusy)
+    () => Boolean(store.dirtyView) && (store.siteSaving || store.notificationSaving || store.captchaSaving)
   )
+  // Sign-in is single-flight: waiting for the verification token, then for the server.
+  let loginPhase = $state<'idle' | 'captcha' | 'auth'>('idle')
+  let loginWaiting = $derived(loginPhase !== 'idle' || store.loginBusy)
+  let passwordInput = $state<HTMLInputElement | null>(null)
+  // After a failed sign-in the password field is marked and linked to the error.
+  let passwordRejected = $state(false)
   let returnFocus: HTMLElement | null = null
+  let discardChosen = false
   let visibleToast = $state('')
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let stopAdminTranslations: (() => void) | undefined
@@ -84,6 +92,54 @@
   // Focus moves to the page heading only after a sign-in the user just submitted; a restored
   // session leaves focus alone, so the browser draws no focus ring on page load.
   let focusAfterSignIn = false
+
+  // The session ends 8 hours after sign-in and is never extended. From 10 minutes before, a calm line under
+  // the masthead says so, with 「现在保存」 only when there is something to save.
+  const expiryWarning = 10 * 60 * 1000
+  let now = $state(Date.now())
+  let clockTimer: ReturnType<typeof setInterval> | undefined
+  let expiryMinutes = $derived.by(() => {
+    if (store.sessionPhase !== 'active' || !store.expiresAt) return 0
+    const left = Date.parse(store.expiresAt) - now
+    if (!Number.isFinite(left) || left <= 0 || left > expiryWarning) return 0
+    return Math.max(1, Math.ceil(left / 60000))
+  })
+  let expiryText = $derived(expiryMinutes ? `登录将在 ${expiryMinutes} 分钟后过期。有未保存的修改时请先保存。` : '')
+  let expiryAnnouncement = $state('')
+  let warnedExpiry = ''
+  $effect(() => {
+    const text = expiryText
+    const expiresAt = store.expiresAt
+    if (!text || warnedExpiry === expiresAt) return
+    warnedExpiry = expiresAt
+    expiryAnnouncement = text
+  })
+  let settingsSaving = $derived(store.siteSaving || store.notificationSaving || store.captchaSaving)
+  function tickClock() {
+    if (document.visibilityState === 'visible') now = Date.now()
+  }
+
+  // Non-secret view state lives in the address (#/comments?site=…&page=2), so Back, Forward and reload
+  // come back to it. The search is never written there.
+  $effect(() => {
+    if (store.sessionPhase !== 'active' || !store.routeReady || store.discardRequested) return
+    const hash = routeHash(store)
+    untrack(() => writeRoute(hash, 'replace'))
+  })
+  function onLocation() {
+    if (store.sessionPhase !== 'active' || !store.routeReady || store.discardRequested) return
+    const current = routeHash(store)
+    if (location.hash === current) return
+    const route = parseRoute(location.hash)
+    if (!route) {
+      writeRoute(current, 'replace')
+      return
+    }
+    // Staying with unsaved changes puts the address back.
+    store.requestNavigation(() => store.applyRoute(route), {
+      onCancel: () => writeRoute(routeHash(store), 'replace')
+    })
+  }
 
   $effect(() => {
     adminLocale.value
@@ -168,15 +224,22 @@
     })
   })
 
+  // A new view starts at the top with its heading focused, unless the view already placed focus inside
+  // itself (「新增站点」 focuses the site ID field). The view shown first after sign-in leaves focus alone.
   let previousView = untrack(() => store.view)
   $effect.pre(() => {
     const view = store.view
     if (view === previousView) return
     previousView = view
+    if (!untrack(() => store.routeReady)) return
     void untrack(async () => {
       await tick()
       if (loginController.signal.aborted) return
-      document.querySelector<HTMLElement>('#main-content h1')?.focus()
+      window.scrollTo({ top: 0 })
+      const main = document.getElementById('main-content')
+      const active = document.activeElement
+      if (main && active && active !== main && main.contains(active)) return
+      document.querySelector<HTMLElement>('#main-content h1')?.focus({ preventScroll: true })
     })
   })
   let previousDiscard = untrack(() => store.discardRequested)
@@ -186,13 +249,26 @@
     const open = discard
     previousDiscard = discard
     void untrack(async () => {
-      if (open) returnFocus = document.activeElement as HTMLElement
+      if (open) {
+        returnFocus = document.activeElement as HTMLElement
+        discardChosen = false
+      }
       await tick()
       if (loginController.signal.aborted) return
-      if (open && !discardDialog?.open) discardDialog?.showModal()
-      if (!open && discardDialog?.open) {
-        discardDialog.close()
-        returnFocus?.focus()
+      if (open && !discardDialog?.open) {
+        // The page behind stays put while the question is open.
+        document.documentElement.classList.add('is-scroll-locked')
+        discardDialog?.showModal()
+      }
+      if (!open) {
+        if (discardDialog?.open) discardDialog.close()
+        document.documentElement.classList.remove('is-scroll-locked')
+        const opener = returnFocus
+        returnFocus = null
+        // Staying returns focus to the control that asked; leaving lets the next view place it.
+        const active = document.activeElement
+        const lost = !active || active === document.body || active === discardDialog || discardDialog?.contains(active)
+        if ((!discardChosen || lost) && opener && opener !== document.body && opener.isConnected) opener.focus()
       }
     })
   })
@@ -203,12 +279,18 @@
     }
   }
 
+  let detachRouter: (() => void) | undefined
   onMount(async () => {
     stopAdminTranslations = installAdminTranslations(document.body)
     startupLoginConfig = adminApi.getLoginConfig(loginController.signal)
     startupLoginConfig.then(applyDisplayConfig, retryDisplayConfig)
     const expired = takeSessionNotice()
     window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('popstate', onLocation)
+    window.addEventListener('hashchange', onLocation)
+    document.addEventListener('visibilitychange', tickClock)
+    clockTimer = setInterval(tickClock, 15000)
+    detachRouter = store.attachRouter()
     await store.restoreSession()
     if (!store.authenticated && !loginController.signal.aborted) {
       if (expired && !store.loginMessage) store.loginMessage = messages.sessionExpired
@@ -220,6 +302,12 @@
   onDestroy(() => {
     loginController.abort()
     window.removeEventListener('beforeunload', beforeUnload)
+    window.removeEventListener('popstate', onLocation)
+    window.removeEventListener('hashchange', onLocation)
+    document.removeEventListener('visibilitychange', tickClock)
+    if (clockTimer !== undefined) clearInterval(clockTimer)
+    detachRouter?.()
+    document.documentElement.classList.remove('is-scroll-locked')
     if (toastTimer !== undefined) clearTimeout(toastTimer)
     if (displayConfigTimer !== undefined) clearTimeout(displayConfigTimer)
     loginWidget?.remove()
@@ -261,33 +349,49 @@
   }
 
   async function submitLogin() {
-    if (loginLoadState === 'loading' || store.loginBusy) return
+    if (loginLoadState === 'loading' || loginWaiting) return
     if (loginLoadState === 'error') {
       await mountLoginChallenge()
       return
     }
     if (!username.trim() || !password) return
     focusAfterSignIn = true
-    if (loginCaptcha.provider !== 'off') {
-      let token = ''
-      try {
-        token = (await loginWidget?.waitForToken()) ?? ''
-      } catch {
-        token = ''
+    passwordRejected = false
+    let succeeded = false
+    try {
+      if (loginCaptcha.provider !== 'off') {
+        loginPhase = 'captcha'
+        let token = ''
+        try {
+          token = (await loginWidget?.waitForToken()) ?? ''
+        } catch {
+          token = ''
+        }
+        if (!token) {
+          store.loginMessage = messages.loginChallengeRequired
+          return
+        }
+        loginPhase = 'auth'
+        succeeded = await store.login(username.trim(), password, token)
+        password = ''
+        loginWidget?.reset()
+      } else {
+        loginPhase = 'auth'
+        succeeded = await store.login(username.trim(), password)
+        password = ''
       }
-      if (!token) {
-        store.loginMessage = messages.loginChallengeRequired
-        return
-      }
-      const succeeded = await store.login(username.trim(), password, token)
-      password = ''
-      loginWidget?.reset()
-      if (succeeded) username = ''
+    } finally {
+      loginPhase = 'idle'
+    }
+    if (succeeded) {
+      username = ''
       return
     }
-    const succeeded = await store.login(username.trim(), password)
-    password = ''
-    if (succeeded) username = ''
+    if (store.loginMessage === messages.loginFailed && !loginController.signal.aborted) {
+      passwordRejected = true
+      await tick()
+      passwordInput?.focus()
+    }
   }
 
   function logout() {
@@ -335,7 +439,7 @@
         class="auth-form"
       >
         <h1 id="login-title">{adminText('loginTitle')}</h1>
-        {#if store.loginMessage}<p role="alert" class="notice notice-error">{store.loginMessage}</p>{/if}<label
+        {#if store.loginMessage}<p id="login-error" role="alert" class="notice notice-error">{store.loginMessage}</p>{/if}<label
           class="rule"
           ><span class="rule-label">{adminText('username')}</span><input
             id="login-username"
@@ -350,7 +454,13 @@
         ><label class="rule"
           ><span class="rule-label">{adminText('password')}</span><input
             id="login-password"
+            bind:this={passwordInput}
             bind:value={password}
+            oninput={() => {
+              passwordRejected = false
+            }}
+            aria-invalid={passwordRejected && store.loginMessage ? 'true' : undefined}
+            aria-describedby={passwordRejected && store.loginMessage ? 'login-error' : undefined}
             name="password"
             type="password"
             autocomplete="current-password"
@@ -358,17 +468,19 @@
           /></label
         >{#if loginCaptcha.provider !== 'off'}<div bind:this={loginSlot} class="captcha-slot"></div>{/if}<button
           type="submit"
-          disabled={store.loginBusy ||
-            loginLoadState === 'loading' ||
-            (loginLoadState === 'ready' && (!username.trim() || !password))}
+          disabled={!loginWaiting &&
+            (loginLoadState === 'loading' || (loginLoadState === 'ready' && (!username.trim() || !password)))}
+          aria-disabled={loginWaiting ? 'true' : undefined}
           class="button button-primary button-block"
           >{loginLoadState === 'loading'
             ? adminText('loading')
             : loginLoadState === 'error'
               ? adminText('retry')
-              : store.loginBusy
-                ? adminText('loggingIn')
-                : adminText('login')}</button
+              : loginPhase === 'captcha'
+                ? '验证中…'
+                : loginWaiting
+                  ? adminText('loggingIn')
+                  : adminText('login')}</button
         >
       </form>
     </section>
@@ -413,6 +525,18 @@
         </div>
       </div>
     </header>
+    {#if expiryText}<div class="layout session-banner">
+        <p class="in-main notice notice-warn">
+          <span>{expiryText}</span>{#if store.dirtyView}<button
+              type="button"
+              aria-disabled={settingsSaving ? 'true' : undefined}
+              onclick={() => {
+                if (!settingsSaving) store.saveNow()
+              }}
+              class="button">现在保存</button
+            >{/if}
+        </p>
+      </div>{/if}
     <main id="main-content" class="main">
       {#if store.view === 'comments'}<CommentManagementView />{:else if store.view === 'sites'}<SiteManagementView
         />{:else if store.view === 'notifications'}<NotificationSettingsView />{:else}<SecurityView />{/if}
@@ -447,6 +571,10 @@
   bind:this={discardDialog}
   aria-labelledby="discard-title"
   aria-describedby="discard-copy"
+  onclick={(event) => {
+    // A press on the backdrop cancels.
+    if (event.target === discardDialog) store.resolveNavigation(false)
+  }}
   oncancel={(event) => {
     event.preventDefault()
     store.resolveNavigation(false)
@@ -457,7 +585,7 @@
 >
   <div class="dialog-body">
     <h2 id="discard-title">{adminText('discardTitle')}</h2>
-    <p id="discard-copy">{adminText('discardCopy')}</p>
+    <p id="discard-copy">{store.discardCopy || adminText('discardCopy')}</p>
   </div>
   <div class="dialog-actions">
     <button
@@ -469,6 +597,7 @@
     ><button
       type="button"
       onclick={() => {
+        discardChosen = true
         store.resolveNavigation(true)
       }}
       class="button button-danger">{adminText('discard')}</button
@@ -476,4 +605,5 @@
   </div>
 </dialog>
 <div aria-live="polite" class="visually-hidden">{visibleToast}</div>
+<div aria-live="polite" class="visually-hidden">{expiryAnnouncement}</div>
 {#if visibleToast}<div aria-hidden="true" class="toast"><AdminIcon name="check" /><span>{visibleToast}</span></div>{/if}

@@ -77,6 +77,12 @@ The loader only handles wrappers already on the page when it starts. When a sing
 
 A page can have several wrappers, each with a different `id` and mount element; `data-css-url` must be the same for all of them.
 
+## Links to comments {#comment-links}
+
+Each comment's time links to `#ecoku-comment-{id}`. When a page opens with that anchor, the loader requests the page of comments that holds it; the comment area unfolds the replies around it, scrolls to it and highlights it briefly. A later change of the anchor is handled the same way. If the comment does not exist, the comment area shows **The linked comment was not found.**
+
+After a visitor posts a comment or reply, the comment area also turns to the page that holds it and moves to it. The comment area only reads the address; it never rewrites the address or the browser history.
+
 ## CSP for blog pages
 
 If your blog sets a Content Security Policy (CSP), allow:

@@ -1,5 +1,6 @@
 import type { EcokuLocale } from './config'
 import type { EcokuListPrefetch } from './fetch'
+import { commentIdFromHash } from './util'
 
 declare const __ECOKU_SDK_HASH__: string | undefined
 
@@ -71,9 +72,10 @@ export function resolveEcokuSDKURL(loaderURL: string, serverURL: string, sdkHash
 }
 
 /**
- * Starts the first-page list request in parallel with the SDK download. The
- * URL must match what the SDK builds for page one without an explicit sort;
- * when it does not, the SDK aborts this request and fetches on its own.
+ * Starts the first list request in parallel with the SDK download. The URL must
+ * match what the SDK builds for its first request without an explicit sort: page
+ * one, or `around` the comment a `#ecoku-comment-<id>` link in the page URL points
+ * at. When it does not match, the SDK aborts this request and fetches on its own.
  */
 export function prefetchCommentList(
   windowRef: Window,
@@ -81,6 +83,7 @@ export function prefetchCommentList(
   siteId: string,
   pageKey: string,
   pageSize: number,
+  around: number | null = null,
 ): EcokuListPrefetch | undefined {
   if (typeof windowRef.fetch !== 'function' || typeof AbortController !== 'function') return undefined
   let base: URL
@@ -96,7 +99,8 @@ export function prefetchCommentList(
   const url = new URL('api/comment/list', base)
   url.searchParams.set('siteId', siteId)
   url.searchParams.set('key', pageKey)
-  url.searchParams.set('page', '1')
+  if (around) url.searchParams.set('around', String(around))
+  else url.searchParams.set('page', '1')
   url.searchParams.set('pageSize', String(pageSize))
   const controller = new AbortController()
   const response = windowRef.fetch(url, { method: 'GET', signal: controller.signal })
@@ -229,7 +233,9 @@ export function setupEcokuLoader(
       shell.setAttribute('aria-busy', 'true')
 
       const pageSize = parsePageSize(shell.dataset.pageSize)
-      const listPrefetch = prefetchCommentList(windowRef, serverURL, siteId, pageKey, pageSize)
+      // Read on every attempt: the SDK resolves the same hash when it starts.
+      const around = commentIdFromHash(windowRef.location.hash)
+      const listPrefetch = prefetchCommentList(windowRef, serverURL, siteId, pageKey, pageSize, around)
       try {
         const cssURL = parseCssURL(shell.dataset.cssUrl)
         if (cssURL) ensureHostStylesheet(documentRef, cssURL)

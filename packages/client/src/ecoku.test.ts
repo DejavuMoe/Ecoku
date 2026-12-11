@@ -331,7 +331,7 @@ describe('approved production comment surface', () => {
     expect(requestURL.searchParams.has('sort')).toBe(false)
   })
 
-  it('orders composer actions, previews Smoji safely, and closes the picker on an outside pointer', async () => {
+  it('orders composer actions, previews Smoji safely, and closes the picker on an outside click', async () => {
     const manifestUrl = 'https://static.example.test/smoji.json'
     const marker = '![smoji:挥手](https://static.example.test/wave.webp)'
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
@@ -377,7 +377,11 @@ describe('approved production comment surface', () => {
     expect(panel.hidden).toBe(true)
     expect(textarea.value).toContain(marker)
     form.querySelector<HTMLButtonElement>('.ecoku-smoji-trigger')!.click()
+    // A pointer press alone (the start of a text selection or a scroll) keeps the panel open;
+    // only a completed click outside closes it.
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(panel.hidden).toBe(false)
+    document.body.click()
     expect(panel.hidden).toBe(true)
     expect(form.querySelector('.ecoku-smoji-trigger')?.getAttribute('aria-expanded')).toBe('false')
   })
@@ -612,7 +616,8 @@ describe('approved production comment surface', () => {
     await vi.waitFor(() => expect(container.querySelector<HTMLElement>('.ecoku-service-error')?.hidden).toBe(false))
     expect(container.querySelector('.ecoku-service-error h3')?.textContent).toBe('Comments are temporarily unavailable')
     expect(container.querySelector('.ecoku-service-error button')?.textContent).toBe('Reload')
-    expect(container.querySelector('.ecoku-section-title')?.textContent).toBe('No comments')
+    // The count heading stays empty until a list has loaded, so a failure never claims "No comments".
+    expect(container.querySelector('.ecoku-section-title')?.textContent).toBe('')
     expect(container.querySelector('.ecoku-pagination')?.textContent).toContain('Next ›')
   })
 
@@ -1021,7 +1026,15 @@ describe('approved production comment surface', () => {
       expect(container.querySelector('.ecoku-status-line')?.textContent).toBe(statusBefore)
       expect(saveVisitorIdentity).not.toHaveBeenCalled()
       expect(postCalls).toBe(1)
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // The comment may have been stored, so the list is read once more without a word in the
+      // status line; an open reply holding this draft keeps the list where it is instead.
+      expect(fetchMock).toHaveBeenCalledTimes(composer === 'root' ? 3 : 2)
+      if (composer === 'root') {
+        const refresh = new URL(String(fetchMock.mock.calls[2]?.[0]))
+        expect(refresh.pathname).toBe('/base/api/comment/list')
+        expect(refresh.searchParams.get('page')).toBe('1')
+        expect(refresh.searchParams.has('around')).toBe(false)
+      }
     })
   })
 
@@ -1059,9 +1072,15 @@ describe('approved production comment surface', () => {
     const next = pagination.querySelectorAll<HTMLButtonElement>('.ecoku-pager-button')[1]!
     expect(pagination.getAttribute('aria-label')).toBe(zhCN.paginationLabel)
     expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('1/2')
-    expect(previous.disabled).toBe(true)
-    expect(next.disabled).toBe(false)
+    // Edge buttons stay focusable and announce themselves as unavailable instead of disappearing
+    // from the tab order.
+    expect(previous.disabled).toBe(false)
+    expect(previous.getAttribute('aria-disabled')).toBe('true')
+    expect(previous.dataset.edge).toBe('true')
+    expect(next.hasAttribute('aria-disabled')).toBe(false)
     expect(container.querySelector('.ecoku-load-more')).toBeNull()
+    previous.click()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
 
     next.click()
     await vi.waitFor(() => expect(container.textContent).toContain('second root'))
@@ -1070,8 +1089,9 @@ describe('approved production comment surface', () => {
     expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('2/2')
     expect(container.querySelector('.ecoku-pagination-status')?.getAttribute('aria-live')).toBe('polite')
     expect(container.querySelector('.ecoku-status-line')?.textContent).toBe('')
-    expect(previous.disabled).toBe(false)
-    expect(next.disabled).toBe(true)
+    expect(previous.hasAttribute('aria-disabled')).toBe(false)
+    expect(next.getAttribute('aria-disabled')).toBe('true')
+    expect(next.dataset.edge).toBe('true')
 
     previous.click()
     await vi.waitFor(() => expect(container.textContent).toContain('first child'))
@@ -1501,10 +1521,26 @@ it('counts non-BMP comment input by code point while retaining a safe native cei
   fillIdentityAndContent(container, '😀😀')
   const input = container.querySelector<HTMLTextAreaElement>('.ecoku-composer textarea')!
   const submit = container.querySelector<HTMLButtonElement>('.ecoku-composer .ecoku-primary-button')!
+  const counter = container.querySelector<HTMLElement>('.ecoku-composer .ecoku-character-count')!
   expect(input.maxLength).toBe(4)
   expect(submit.disabled).toBe(false)
+  expect(counter.textContent).toBe('2/2')
+  expect(counter.dataset.over).toBeUndefined()
+  expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(counter.id)
   setValue(input, '😀😀😀')
-  expect(submit.disabled).toBe(true)
+  // Publishing stays available; the counter says how far over the limit the draft is and the
+  // submit attempt names the problem on the field.
+  expect(submit.disabled).toBe(false)
+  expect(counter.textContent).toBe(zhCN.overLimit(1))
+  expect(counter.textContent).toBe('超出 1 字')
+  expect(counter.dataset.over).toBe('true')
+  setValue(input, '  😀😀  ')
+  expect(counter.textContent).toBe('2/2')
+  setValue(input, '😀😀😀')
+  await submitForm(input.form!)
+  expect(container.querySelector('.ecoku-composer .ecoku-form-error')?.textContent).toBe(zhCN.contentTooLong(2))
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(document.activeElement).toBe(input)
 })
 
 describe('verified client regressions', () => {
@@ -1523,7 +1559,9 @@ describe('verified client regressions', () => {
     const assertLabels = (form: HTMLElement) => {
       const copy = getMessages(override ?? locale)
       expect.soft(form.querySelector('.ecoku-preview-trigger')?.textContent).toBe(copy.preview)
-      expect.soft(form.querySelector('.ecoku-composer-preview')?.getAttribute('aria-label')).toBe(copy.commentPreview)
+      const previewLabel = form.classList.contains('ecoku-reply-composer') ? copy.replyPreview : copy.commentPreview
+      expect.soft(form.querySelector('.ecoku-composer-preview')?.getAttribute('aria-label')).toBe(previewLabel)
+      expect.soft(form.querySelector('.ecoku-composer-preview')?.getAttribute('role')).toBe('region')
       expect.soft(form.querySelector('.ecoku-smoji-trigger')?.textContent).toBe(copy.sticker)
       expect.soft(form.querySelector('.ecoku-smoji-panel')?.getAttribute('aria-label')).toBe(copy.sticker)
     }
@@ -1568,7 +1606,10 @@ describe('verified client regressions', () => {
     expect.soft(root.querySelector('.ecoku-form-error')?.textContent).toBe('')
     expect.soft(container.querySelector('.ecoku-comments')?.getAttribute('aria-busy')).toBe('true')
     expect.soft(reply.querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(true)
-    expect.soft(reply.querySelector<HTMLButtonElement>('[type="submit"]')?.disabled).toBe(true)
+    // The busy submit button keeps focus and refuses a second press instead of leaving the tab order.
+    expect.soft(reply.querySelector<HTMLButtonElement>('[type="submit"]')?.disabled).toBe(false)
+    expect.soft(reply.querySelector<HTMLButtonElement>('[type="submit"]')?.getAttribute('aria-disabled')).toBe('true')
+    expect.soft(reply.querySelector<HTMLButtonElement>('[type="submit"]')?.textContent).toBe(zhCN.submitting)
     await submitForm(reply)
     expect.soft(host.execute).toHaveBeenCalledTimes(2)
     expect(posts).toHaveLength(0)
@@ -1703,11 +1744,16 @@ describe('verified client regressions', () => {
         expect(container.querySelector<HTMLElement>('.ecoku-empty-state')?.hidden).toBe(false)
       } else {
         const retry = error.querySelector<HTMLButtonElement>('button')!
-        expect.soft(document.activeElement).toBe(retry)
+        // A failed load the visitor did not ask for leaves focus where it was.
+        expect.soft(document.activeElement).toBe(document.body)
+        expect(container.querySelector('.ecoku-section-title')?.textContent).toBe('')
         retry.click()
         await vi.waitFor(() => expect(container.querySelector<HTMLElement>('.ecoku-empty-state')?.hidden).toBe(false))
         expect(error.hidden).toBe(true)
         expect(container.querySelector<HTMLElement>('.ecoku-core')?.hidden).toBe(false)
+        // The retry button went away with the error, so reading continues at the count heading.
+        expect(document.activeElement).toBe(container.querySelector('.ecoku-section-title'))
+        expect(container.querySelector('.ecoku-section-title')?.textContent).toBe(zhCN.noCommentCount)
       }
     })
   })
@@ -1884,9 +1930,13 @@ describe('state ownership across overlapping requests', () => {
     await client.init()
     container.querySelector<HTMLButtonElement>('[data-comment-id="1"] .ecoku-reply-action')!.click()
     expect(container.querySelector('.ecoku-reply-composer')).not.toBeNull()
+    const reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
     await client.setPageKey('article-a')
     expect(container.textContent).toContain('Fresh')
-    expect(container.querySelector('.ecoku-reply-composer')).toBeNull()
+    // The empty reply box moves into the re-rendered thread instead of vanishing.
+    expect(reply.isConnected).toBe(true)
+    expect(container.querySelectorAll('.ecoku-reply-composer')).toHaveLength(1)
+    expect(container.querySelector('[data-comment-id="1"] .ecoku-reply-slot')?.contains(reply)).toBe(true)
   })
 
   it('drops a held refresh when the reply is sent, and reloads the list once', async () => {
@@ -2138,8 +2188,10 @@ describe('state ownership across overlapping requests', () => {
     container.querySelector<HTMLButtonElement>('[data-comment-id="1"] .ecoku-reply-action')!.click()
     const reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
     fillIdentityAndContent(reply, 'Draft')
+    expect(trigger.disabled).toBe(false)
+    expect(trigger.getAttribute('aria-disabled')).toBe('true')
     sortRequest.resolve(listResponse([...newestFirst].reverse()))
-    await vi.waitFor(() => expect(trigger.disabled).toBe(false))
+    await vi.waitFor(() => expect(trigger.hasAttribute('aria-disabled')).toBe(false))
     expect(trigger.textContent).toContain(zhCN.sortOldest)
 
     trigger.click()
@@ -2230,7 +2282,9 @@ describe('state ownership across overlapping requests', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
 
       const targetPage = pending === 'page change before the reply was opened' ? '2' : '1'
-      expect(listURLs[2].searchParams.get('page')).toBe(targetPage)
+      // The accepted comment is re-read by id; the server answers with the page that holds it.
+      expect(listURLs[2].searchParams.get('around')).toBe('9')
+      expect(listURLs[2].searchParams.has('page')).toBe(false)
       expect(listURLs[2].searchParams.get('sort'))
         .toBe(pending === 'sort change before the reply was opened' ? 'oldest' : 'newest')
       expect(reply.isConnected).toBe(true)
@@ -2250,12 +2304,12 @@ describe('state ownership across overlapping requests', () => {
     ['root comment', 'GET first'],
     ['root comment', 'POST first'],
   ] as const)(
-    'keeps a page change when a %s is accepted (%s)',
+    'shows the page holding an accepted %s over an earlier page change (%s)',
     async (sentFrom, order) => {
       const pageRequest = deferred<Response>()
       const post = deferred<Response>()
       const { fetchMock, listURLs } = routedFetch(
-        [pageOne(), pageRequest.promise, pageTwo([comment(9, 0, 'After acceptance')])],
+        [pageOne(), pageRequest.promise, pageTwo([comment(9, sentFrom === 'reply' ? 5 : 0, 'After acceptance')])],
         [post.promise],
       )
       const { client, container } = createClient(fetchMock)
@@ -2280,7 +2334,8 @@ describe('state ownership across overlapping requests', () => {
         await new Promise(resolve => setTimeout(resolve, 0))
       }
 
-      expect(listURLs[2].searchParams.get('page')).toBe('2')
+      expect(listURLs[2].searchParams.get('around')).toBe('9')
+      expect(listURLs[2].searchParams.has('page')).toBe(false)
       if (sentFrom === 'root comment') {
         expect(reply.isConnected).toBe(true)
         cancelReply(reply)
@@ -2307,7 +2362,7 @@ describe('state ownership across overlapping requests', () => {
     const reply = fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Draft')
     if (stage === 'held') {
       pageRequest.resolve(pageTwo([comment(7, 0, 'Held page')]))
-      await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!.disabled).toBe(false))
+      await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!.hasAttribute('aria-disabled')).toBe(false))
     }
 
     const refreshing = client.setPageKey('article-a', 'Updated title')
@@ -2348,7 +2403,7 @@ describe('state ownership across overlapping requests', () => {
     expect(container.querySelector('.ecoku-comment-copy')?.textContent).toBe('Newer root')
   })
 
-  it('applies a held refresh when folding the thread closes its reply, and keeps the fold', async () => {
+  it('keeps an open reply and its held refresh while the thread is folded', async () => {
     const refresh = deferred<Response>()
     const thread = [comment(1, 0, 'Parent'), comment(3, 1, 'Child')]
     const { fetchMock } = routedFetch(
@@ -2358,20 +2413,35 @@ describe('state ownership across overlapping requests', () => {
     const { client, container } = createClient(fetchMock)
     await client.init()
     container.querySelector<HTMLButtonElement>('[data-comment-id="1"] > .ecoku-comment-row .ecoku-reply-action')!.click()
-    fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Unsent reply')
+    const reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+    fillIdentityAndContent(reply, 'Unsent reply')
     const refreshing = client.setPageKey('article-a')
     refresh.resolve(listResponse([...thread, comment(2, 0, 'New root')], { commentTotal: 3 }))
     await refreshing
     expect(container.textContent).not.toContain('New root')
 
-    container.querySelector<HTMLButtonElement>('[data-comment-id="1"] > .ecoku-comment-row .ecoku-collapse-button')!.click()
-    expect(container.querySelector('.ecoku-reply-composer')).toBeNull()
+    const isHidden = (node: Element): boolean => {
+      for (let current: Element | null = node; current; current = current.parentElement) {
+        if ((current as HTMLElement).hidden) return true
+      }
+      return false
+    }
+    const fold = () => container.querySelector<HTMLButtonElement>('[data-comment-id="1"] > .ecoku-comment-row .ecoku-collapse-button')!
+    fold().click()
+    // Folding hides the reply with its thread; nothing is discarded and nothing is asked.
+    expect(reply.isConnected).toBe(true)
+    expect(isHidden(reply)).toBe(true)
+    expect(fold().getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector<HTMLElement>('[data-comment-id="1"] > .ecoku-children')!.hidden).toBe(true)
+    expect(container.textContent).not.toContain('New root')
+
+    fold().click()
+    expect(isHidden(reply)).toBe(false)
+    expect(reply.querySelector('textarea')!.value).toBe('Unsent reply')
+    cancelReply(reply)
     expect(container.textContent).toContain('New root')
     expect(container.querySelector('.ecoku-section-title')!.textContent).toBe(zhCN.commentCount(3))
-    const fold = container.querySelector<HTMLButtonElement>('[data-comment-id="1"] > .ecoku-comment-row .ecoku-collapse-button')!
-    expect(fold.getAttribute('aria-expanded')).toBe('false')
-    expect(document.activeElement).toBe(fold)
-    expect(container.querySelector<HTMLElement>('[data-comment-id="1"] > .ecoku-children')!.hidden).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a reply that is being sent when its thread is folded', async () => {
@@ -2394,7 +2464,7 @@ describe('state ownership across overlapping requests', () => {
     expect(reply.querySelector('textarea')!.value).toBe('Reply in flight')
   })
 
-  it('applies a held refresh before opening a different reply', async () => {
+  it('applies a held refresh before opening a different reply and keeps the first draft', async () => {
     const refresh = deferred<Response>()
     const { fetchMock } = routedFetch(
       [listResponse([comment(1, 0, 'First'), comment(2, 0, 'Second')]), refresh.promise],
@@ -2403,18 +2473,31 @@ describe('state ownership across overlapping requests', () => {
     const { client, container } = createClient(fetchMock)
     await client.init()
     container.querySelector<HTMLButtonElement>('[data-comment-id="1"] .ecoku-reply-action')!.click()
-    fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Draft to discard')
+    fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Draft to keep')
     const refreshing = client.setPageKey('article-a')
     refresh.resolve(listResponse([comment(1, 0, 'First'), comment(2, 0, 'Second'), comment(5, 0, 'Fresh root')]))
     await refreshing
-    const confirm = vi.fn(() => true)
+    const confirm = vi.fn(() => false)
     vi.stubGlobal('confirm', confirm)
     container.querySelector<HTMLButtonElement>('[data-comment-id="2"] .ecoku-reply-action')!.click()
-    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Fresh root')
     const reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+    expect(container.querySelectorAll('.ecoku-reply-composer')).toHaveLength(1)
     expect(reply.closest('[data-comment-id]')?.getAttribute('data-comment-id')).toBe('2')
     expect(reply.isConnected).toBe(true)
+    expect(reply.querySelector('textarea')!.value).toBe('')
+
+    // The first reply's text waits in memory and returns when that reply is opened again.
+    container.querySelector<HTMLButtonElement>('[data-comment-id="1"] .ecoku-reply-action')!.click()
+    const reopened = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+    expect(reopened.closest('[data-comment-id]')?.getAttribute('data-comment-id')).toBe('1')
+    expect(reopened.querySelector('textarea')!.value).toBe('Draft to keep')
+    // Cancelling discards it for good.
+    cancelReply(reopened)
+    container.querySelector<HTMLButtonElement>('[data-comment-id="1"] .ecoku-reply-action')!.click()
+    expect(container.querySelector<HTMLFormElement>('.ecoku-reply-composer textarea')!.value).toBe('')
+    expect(confirm).not.toHaveBeenCalled()
   })
 
   it('keeps the newer sort when an older list response arrives late', async () => {
@@ -2435,5 +2518,662 @@ describe('state ownership across overlapping requests', () => {
     await refreshing
     expect(container.querySelector('.ecoku-comment-copy')?.textContent).toBe('Older root')
     expect(trigger.textContent).toContain(zhCN.sortOldest)
+  })
+})
+
+describe('comment section v20 behavior', () => {
+  const scrolled: Array<{ element: Element; options: unknown }> = []
+  const originalScrollIntoView = Element.prototype.scrollIntoView
+
+  beforeEach(() => {
+    scrolled.length = 0
+    Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      scrolled.push({ element: this, options })
+    } as typeof Element.prototype.scrollIntoView
+  })
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView
+    window.location.hash = ''
+  })
+
+  // The DOM queues `hashchange` as a task; waiting one task lets it arrive like a real navigation.
+  const setHash = async (hash: string) => {
+    window.location.hash = hash
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const listURL = (fetchMock: ReturnType<typeof vi.fn>, index: number) => new URL(String(fetchMock.mock.calls[index]?.[0]))
+  const rowOf = (container: HTMLElement, id: number) =>
+    container.querySelector<HTMLElement>(`[data-comment-id="${id}"] > .ecoku-comment-row`)!
+  const isHidden = (node: Element): boolean => {
+    for (let current: Element | null = node; current; current = current.parentElement) {
+      if ((current as HTMLElement).hidden) return true
+    }
+    return false
+  }
+
+  describe('comment links', () => {
+    it('opens the page holding a linked comment, then focuses and briefly highlights it', async () => {
+      await setHash('#ecoku-comment-7')
+      const fetchMock = vi.fn<typeof fetch>(async () => listResponse(
+        [comment(5, 0, 'Second page root'), comment(6, 5, 'Child'), comment(7, 6, 'Linked reply')],
+        { page: 2, pageCount: 3, total: 7 },
+      ))
+      const { client, container } = createClient(fetchMock)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await client.init()
+      const request = listURL(fetchMock, 0)
+      expect(request.searchParams.get('around')).toBe('7')
+      expect(request.searchParams.has('page')).toBe(false)
+      expect(request.searchParams.get('pageSize')).toBe('3')
+      expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('2/3')
+      const row = rowOf(container, 7)
+      await vi.waitFor(() => expect(document.activeElement).toBe(row))
+      expect(row.tabIndex).toBe(-1)
+      expect(row.dataset.highlight).toBe('true')
+      expect(scrolled.some((entry) => entry.element === row)).toBe(true)
+      await vi.advanceTimersByTimeAsync(1200)
+      expect(row.hasAttribute('data-highlight')).toBe(false)
+      // The SDK reads the address; it never rewrites it.
+      expect(window.location.hash).toBe('#ecoku-comment-7')
+    })
+
+    it('scrolls instantly when the visitor prefers reduced motion', async () => {
+      vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query }) as MediaQueryList)
+      await setHash('#ecoku-comment-1')
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Linked')])))
+      await client.init()
+      await vi.waitFor(() => expect(document.activeElement).toBe(rowOf(container, 1)))
+      expect(scrolled.find((entry) => entry.element === rowOf(container, 1))?.options).toEqual({ behavior: 'auto', block: 'center' })
+    })
+
+    it('says so when the linked comment is not on the page the server returned', async () => {
+      await setHash('#ecoku-comment-99')
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'First page root')])))
+      await client.init()
+      await vi.waitFor(() => expect(container.querySelector('.ecoku-status-line')?.textContent).toBe(zhCN.deepLinkMissing))
+      expect(container.textContent).toContain('First page root')
+      expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('1/1')
+    })
+
+    it('reveals a comment on the current page through a hash change without a request, unfolding its thread', async () => {
+      const fetchMock = vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root'), comment(2, 1, 'Folded child')]))
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-collapse-button')!.click()
+      expect(isHidden(rowOf(container, 2))).toBe(true)
+
+      await setHash('#ecoku-comment-2')
+      await vi.waitFor(() => expect(document.activeElement).toBe(rowOf(container, 2)))
+      expect(isHidden(rowOf(container, 2))).toBe(false)
+      expect(rowOf(container, 1).querySelector('.ecoku-collapse-button')?.getAttribute('aria-expanded')).toBe('true')
+      expect(rowOf(container, 2).dataset.highlight).toBe('true')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('loads the page around a comment linked after the list has loaded', async () => {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const around = new URL(String(input)).searchParams.get('around')
+        if (around === '8') return listResponse([comment(8, 0, 'Third page root')], { page: 3, pageCount: 3, total: 7 })
+        return listResponse([comment(1, 0, 'First page root')], { page: 1, pageCount: 3, total: 7 })
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      await setHash('#ecoku-comment-8')
+      await vi.waitFor(() => expect(document.activeElement).toBe(rowOf(container, 8)))
+      const request = listURL(fetchMock, fetchMock.mock.calls.length - 1)
+      expect(request.searchParams.get('around')).toBe('8')
+      expect(request.searchParams.has('page')).toBe(false)
+      expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('3/3')
+    })
+
+    it('keeps the page on screen when a later link points at a comment it cannot find', async () => {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input))
+        if (url.searchParams.get('around') === '99') return listResponse([comment(1, 0, 'First page root')], { page: 1, pageCount: 3, total: 7 })
+        return listResponse([comment(8, 0, 'Third page root')], { page: 3, pageCount: 3, total: 7 })
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('3/3')
+      await setHash('#ecoku-comment-99')
+      await vi.waitFor(() => expect(container.querySelector('.ecoku-status-line')?.textContent).toBe(zhCN.deepLinkMissing))
+      expect(listURL(fetchMock, fetchMock.mock.calls.length - 1).searchParams.get('around')).toBe('99')
+      expect(container.textContent).toContain('Third page root')
+      expect(container.textContent).not.toContain('First page root')
+      expect(container.querySelector('.ecoku-pagination-status')?.textContent).toBe('3/3')
+    })
+
+    it.each(['#comments', '#ecoku-comment-abc', '#ecoku-comment-0'])('ignores the unrelated hash %s', async (hash) => {
+      const fetchMock = vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root')]))
+      await setHash(hash)
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      expect(listURL(fetchMock, 0).searchParams.get('page')).toBe('1')
+      expect(listURL(fetchMock, 0).searchParams.has('around')).toBe(false)
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      await Promise.resolve()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(document.body)
+      expect(container.querySelector('.ecoku-status-line')?.textContent).toBe('')
+    })
+  })
+
+  describe('after posting', () => {
+    it.each(['root', 'reply'] as const)('re-reads the page around a new %s and lands on it', async (composer) => {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith('/api/comment/submit')) return jsonResponse(201, { id: 9 }, 'submitted')
+        if (url.searchParams.get('around') === '9') {
+          return listResponse([comment(1, 0, 'Root'), comment(9, composer === 'reply' ? 1 : 0, 'Fresh post')], { page: 1, pageCount: 2, total: 4 })
+        }
+        return listResponse([comment(1, 0, 'Root')], { page: 1, pageCount: 2, total: 3 })
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!.click()
+      container.querySelector<HTMLButtonElement>('[data-sort="oldest"]')!.click()
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(container.querySelector('.ecoku-sort-trigger')?.hasAttribute('aria-disabled')).toBe(false))
+      if (composer === 'reply') rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-reply-action')!.click()
+      const form = container.querySelector<HTMLFormElement>(composer === 'reply' ? '.ecoku-reply-composer' : '.ecoku-composer')!
+      await submitForm(fillIdentityAndContent(form, 'Fresh post'))
+      await vi.waitFor(() => expect(document.activeElement).toBe(rowOf(container, 9)))
+      const request = listURL(fetchMock, 3)
+      expect(request.searchParams.get('around')).toBe('9')
+      expect(request.searchParams.get('sort')).toBe('oldest')
+      expect(request.searchParams.has('page')).toBe(false)
+      expect(rowOf(container, 9).dataset.highlight).toBe('true')
+      expect(container.querySelector('.ecoku-status-line')?.textContent)
+        .toBe(composer === 'reply' ? '回复已发布。' : '评论已发布。')
+      expect(container.querySelector('.ecoku-reply-composer')).toBeNull()
+    })
+
+    it('keeps the posted message when the follow-up read fails, and clears a stale list error on success', async () => {
+      let listFails = false
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith('/api/comment/submit')) return jsonResponse(201, { id: 9 }, 'submitted')
+        if (listFails) throw new TypeError('offline')
+        return listResponse([comment(1, 0, 'Root')])
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const status = () => container.querySelector('.ecoku-status-line')?.textContent
+
+      listFails = true
+      await client.reload()
+      await vi.waitFor(() => expect(status()).toBe(zhCN.listFailure))
+      listFails = false
+      await client.reload()
+      expect(status()).toBe('')
+
+      listFails = true
+      await submitForm(fillIdentityAndContent(container, 'Posted while reads fail'))
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5))
+      await vi.waitFor(() => expect(status()).toBe(zhCN.submitted))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(status()).toBe(zhCN.submitted)
+      // The cleared composer keeps focus for the next comment.
+      expect(document.activeElement).toBe(container.querySelector('.ecoku-composer textarea'))
+    })
+
+    it('does not refresh quietly after an unconfirmed reply while that reply holds its draft', async () => {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        if (new URL(String(input)).pathname.endsWith('/api/comment/submit')) throw new TypeError('offline')
+        return listResponse([comment(1, 0, 'Root')])
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-reply-action')!.click()
+      const reply = fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Unsure')
+      await submitForm(reply)
+      await vi.waitFor(() => expect(reply.querySelector('.ecoku-form-error')?.textContent).toBe(zhCN.submitNetwork))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // A submission outcome names no field.
+      expect(reply.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0)
+    })
+
+    it('shows 正在提交… only once a submission takes longer than 300 ms', async () => {
+      const post = deferred<Response>()
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        if (new URL(String(input)).pathname.endsWith('/api/comment/submit')) return post.promise
+        return listResponse([])
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const submit = container.querySelector<HTMLButtonElement>('.ecoku-composer .ecoku-primary-button')!
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await submitForm(fillIdentityAndContent(container))
+      expect(submit.getAttribute('aria-disabled')).toBe('true')
+      expect(submit.textContent).toBe(zhCN.submitComment)
+      await vi.advanceTimersByTimeAsync(299)
+      expect(submit.textContent).toBe(zhCN.submitComment)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(submit.textContent).toBe(zhCN.submitting)
+      post.resolve(jsonResponse(429, null))
+      await vi.waitFor(() => expect(submit.hasAttribute('aria-disabled')).toBe(false))
+      expect(submit.textContent).toBe(zhCN.submitComment)
+      expect(container.querySelector('.ecoku-composer .ecoku-form-error')?.textContent).toBe(zhCN.submit429)
+      expect(container.querySelectorAll('.ecoku-composer [aria-invalid="true"]')).toHaveLength(0)
+    })
+  })
+
+  describe('list loading', () => {
+    it('marks the list busy, dims it after 300 ms and keeps focus on the pager', async () => {
+      const second = deferred<Response>()
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        if (new URL(String(input)).searchParams.get('page') === '2') return second.promise
+        return listResponse([comment(1, 0, 'First page root')], { page: 1, pageCount: 2, total: 2 })
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const list = container.querySelector<HTMLElement>('.ecoku-thread-list')!
+      const [previous, next] = Array.from(container.querySelectorAll<HTMLButtonElement>('.ecoku-pager-button'))
+      expect(list.getAttribute('aria-busy')).toBe('false')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      next.focus()
+      next.click()
+      expect(list.getAttribute('aria-busy')).toBe('true')
+      expect(list.hasAttribute('data-loading')).toBe(false)
+      expect(next.getAttribute('aria-disabled')).toBe('true')
+      expect(previous.getAttribute('aria-disabled')).toBe('true')
+      next.click()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(list.dataset.loading).toBe('slow')
+      expect(document.activeElement).toBe(next)
+
+      // The list start is out of view, so it scrolls back and focus follows to the count heading.
+      const heading = container.querySelector<HTMLElement>('.ecoku-section-heading')!
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue({ top: -400 } as DOMRect)
+      second.resolve(listResponse([comment(3, 0, 'Second page root')], { page: 2, pageCount: 2, total: 2 }))
+      await vi.waitFor(() => expect(container.textContent).toContain('Second page root'))
+      expect(list.getAttribute('aria-busy')).toBe('false')
+      expect(list.hasAttribute('data-loading')).toBe(false)
+      expect(scrolled.some((entry) => entry.element === heading)).toBe(true)
+      expect(document.activeElement).toBe(container.querySelector('.ecoku-section-title'))
+    })
+
+    it('keeps the sort trigger focusable but inert while a list loads', async () => {
+      const second = deferred<Response>()
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        if (new URL(String(input)).searchParams.get('page') === '2') return second.promise
+        return listResponse([comment(1, 0, 'Root')], { page: 1, pageCount: 2, total: 2 })
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const trigger = container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!
+      const menu = container.querySelector<HTMLElement>('.ecoku-sort-menu')!
+      container.querySelectorAll<HTMLButtonElement>('.ecoku-pager-button')[1]!.click()
+      expect(trigger.disabled).toBe(false)
+      expect(trigger.getAttribute('aria-disabled')).toBe('true')
+      trigger.click()
+      expect(menu.hidden).toBe(true)
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      expect(menu.hidden).toBe(true)
+      second.resolve(listResponse([comment(3, 0, 'Second')], { page: 2, pageCount: 2, total: 2 }))
+      await vi.waitFor(() => expect(trigger.hasAttribute('aria-disabled')).toBe(false))
+      trigger.click()
+      expect(menu.hidden).toBe(false)
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(menu.hidden).toBe(true)
+    })
+
+    it('moves through sort options with one tab stop and closes on Escape', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root')])))
+      await client.init()
+      const trigger = container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!
+      const menu = container.querySelector<HTMLElement>('.ecoku-sort-menu')!
+      const newest = menu.querySelector<HTMLButtonElement>('[data-sort="newest"]')!
+      const oldest = menu.querySelector<HTMLButtonElement>('[data-sort="oldest"]')!
+      trigger.click()
+      await vi.waitFor(() => expect(document.activeElement).toBe(newest))
+      expect([newest.tabIndex, oldest.tabIndex]).toEqual([0, -1])
+      newest.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      expect(document.activeElement).toBe(oldest)
+      expect([newest.tabIndex, oldest.tabIndex]).toEqual([-1, 0])
+      oldest.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+      expect(document.activeElement).toBe(newest)
+      newest.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(menu.hidden).toBe(true)
+      expect(document.activeElement).toBe(trigger)
+    })
+
+    it('closes the sort menu on an outside click but not on a pointer press', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root')])))
+      await client.init()
+      const menu = container.querySelector<HTMLElement>('.ecoku-sort-menu')!
+      container.querySelector<HTMLButtonElement>('.ecoku-sort-trigger')!.click()
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      expect(menu.hidden).toBe(false)
+      document.body.click()
+      expect(menu.hidden).toBe(true)
+    })
+
+    it('keeps the composer after a failed refresh once a list has loaded, even with no comments', async () => {
+      let fail = false
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => {
+        if (fail) throw new TypeError('offline')
+        return listResponse([])
+      }))
+      await client.init()
+      expect(container.querySelector('.ecoku-section-title')?.textContent).toBe(zhCN.noCommentCount)
+      fail = true
+      await client.reload()
+      expect(container.querySelector<HTMLElement>('.ecoku-core')?.hidden).toBe(false)
+      expect(container.querySelector<HTMLElement>('.ecoku-service-error')?.hidden).toBe(true)
+      await vi.waitFor(() => expect(container.querySelector('.ecoku-status-line')?.textContent).toBe(zhCN.listFailure))
+    })
+
+    it('keeps the retry button focusable but inert while it reloads', async () => {
+      const retryLoad = deferred<Response>()
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockReturnValueOnce(retryLoad.promise)
+      const { client, container } = createClient(fetchMock)
+      await client.init().catch(() => undefined)
+      const retry = container.querySelector<HTMLButtonElement>('.ecoku-service-error button')!
+      await vi.waitFor(() => expect(retry.closest<HTMLElement>('.ecoku-service-error')?.hidden).toBe(false))
+      retry.focus()
+      retry.click()
+      expect(retry.getAttribute('aria-disabled')).toBe('true')
+      retry.click()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      retryLoad.resolve(listResponse([comment(1, 0, 'Back')]))
+      await vi.waitFor(() => expect(container.textContent).toContain('Back'))
+      expect(document.activeElement).toBe(container.querySelector('.ecoku-section-title'))
+    })
+
+    it('leaves the count heading empty until the first list arrives', async () => {
+      const first = deferred<Response>()
+      const { client, container } = createClient(vi.fn<typeof fetch>().mockReturnValue(first.promise))
+      const loading = client.init()
+      await Promise.resolve()
+      expect(container.querySelector('.ecoku-section-title')?.textContent).toBe('')
+      expect(container.querySelector('.ecoku-thread-list')?.getAttribute('aria-busy')).toBe('true')
+      first.resolve(listResponse([comment(1, 0, 'Root')]))
+      await loading
+      expect(container.querySelector('.ecoku-section-title')?.textContent).toBe(zhCN.commentCount(1))
+    })
+  })
+
+  describe('captcha', () => {
+    it('keeps the challenge mounted through list reloads and remounts it when its settings change', async () => {
+      const widgets: Array<{ waitForToken: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }> = []
+      const mount = vi.spyOn(captcha, 'mountChallenge').mockImplementation(async () => {
+        const widget = { waitForToken: vi.fn(async () => 'token'), reset: vi.fn(), remove: vi.fn() }
+        widgets.push(widget)
+        return widget
+      })
+      let sitekey = 'site-key-a'
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root')], {
+        formConfig: { ...regressionFormConfig, captcha: { provider: 'turnstile', sitekey } },
+      })))
+      await client.init()
+      await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(1))
+      await client.reload()
+      await client.reload()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(mount).toHaveBeenCalledTimes(1)
+      expect(widgets[0]?.remove).not.toHaveBeenCalled()
+
+      sitekey = 'site-key-b'
+      await client.reload()
+      await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(2))
+      expect(widgets[0]?.remove).toHaveBeenCalled()
+      expect(mount.mock.calls[1]?.[1]).toMatchObject({ sitekey: 'site-key-b' })
+      expect(container.querySelector('.ecoku-composer')).not.toBeNull()
+    })
+  })
+
+  describe('composer validation', () => {
+    it('keeps 发布 enabled and names the first problem on submit', async () => {
+      const fetchMock = vi.fn<typeof fetch>(async () => listResponse([]))
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const form = container.querySelector<HTMLFormElement>('.ecoku-composer')!
+      const submit = form.querySelector<HTMLButtonElement>('.ecoku-primary-button')!
+      const nickname = form.querySelector<HTMLInputElement>('input[type="text"]')!
+      const email = form.querySelector<HTMLInputElement>('input[type="email"]')!
+      const content = form.querySelector<HTMLTextAreaElement>('textarea')!
+      expect(submit.disabled).toBe(false)
+      expect(submit.hasAttribute('aria-disabled')).toBe(false)
+      await submitForm(form)
+      expect(form.querySelector('.ecoku-form-error')?.textContent).toBe(zhCN.nicknameRequired)
+      expect(nickname.getAttribute('aria-invalid')).toBe('true')
+      expect(document.activeElement).toBe(nickname)
+      // The error clears as soon as the field is valid.
+      setValue(nickname, 'Guest')
+      expect(nickname.hasAttribute('aria-invalid')).toBe(false)
+      expect(form.querySelector('.ecoku-form-error')?.textContent).toBe('')
+      await submitForm(form)
+      expect(form.querySelector('.ecoku-form-error')?.textContent).toBe(zhCN.emailRequiredInvalid)
+      expect(document.activeElement).toBe(email)
+      setValue(email, 'guest@example.com')
+      await submitForm(form)
+      expect(form.querySelector('.ecoku-form-error')?.textContent).toBe(zhCN.contentRequired)
+      expect(content.getAttribute('aria-invalid')).toBe('true')
+      expect(document.activeElement).toBe(content)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('checks a non-empty email or website when the field is left, and tidies both', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([])))
+      await client.init()
+      const form = container.querySelector<HTMLFormElement>('.ecoku-composer')!
+      const email = form.querySelector<HTMLInputElement>('input[type="email"]')!
+      const website = form.querySelector<HTMLInputElement>('input[type="url"]')!
+      const error = form.querySelector<HTMLElement>('.ecoku-form-error')!
+
+      // Typing alone never interrupts with an error; an empty field is left alone on blur.
+      setValue(email, 'guest@')
+      expect(error.textContent).toBe('')
+      email.dispatchEvent(new FocusEvent('blur'))
+      expect(error.textContent).toBe(zhCN.emailRequiredInvalid)
+      expect(email.getAttribute('aria-invalid')).toBe('true')
+      setValue(email, 'guest@example.com')
+      expect(error.textContent).toBe('')
+      expect(email.hasAttribute('aria-invalid')).toBe(false)
+      setValue(email, '  guest@example.com  ')
+      email.dispatchEvent(new FocusEvent('blur'))
+      expect(email.value).toBe('guest@example.com')
+
+      setValue(website, 'guest.example/profile')
+      website.dispatchEvent(new FocusEvent('blur'))
+      expect(website.value).toBe('https://guest.example/profile')
+      expect(error.textContent).toBe('')
+      setValue(website, 'ftp://guest.example')
+      website.dispatchEvent(new FocusEvent('blur'))
+      expect(error.textContent).toBe(zhCN.websiteInvalid)
+      setValue(website, '')
+      website.dispatchEvent(new FocusEvent('blur'))
+      expect(error.textContent).toBe('')
+      expect(website.hasAttribute('aria-invalid')).toBe(false)
+    })
+
+    it('submits the composer with Ctrl+Enter or Cmd+Enter', async () => {
+      const posts: Record<string, unknown>[] = []
+      const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+        if (new URL(String(input)).pathname.endsWith('/api/comment/submit')) {
+          posts.push(JSON.parse(String(init?.body)))
+          return jsonResponse(201, { id: 10 + posts.length }, 'submitted')
+        }
+        return listResponse([comment(1, 0, 'Root')])
+      })
+      const { client, container } = createClient(fetchMock)
+      await client.init()
+      const form = fillIdentityAndContent(container, 'By keyboard')
+      const textarea = form.querySelector<HTMLTextAreaElement>('textarea')!
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, ctrlKey: true, bubbles: true, cancelable: true }))
+      expect(posts).toHaveLength(0)
+      const keydown = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+      textarea.dispatchEvent(keydown)
+      expect(keydown.defaultPrevented).toBe(true)
+      await vi.waitFor(() => expect(posts).toHaveLength(1))
+      expect(posts[0]).toMatchObject({ content: 'By keyboard', parent: 0 })
+      await vi.waitFor(() => expect(container.querySelector('.ecoku-comments')?.hasAttribute('aria-busy')).toBe(false))
+
+      rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-reply-action')!.click()
+      const reply = fillIdentityAndContent(container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!, 'Reply by keyboard')
+      reply.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(posts).toHaveLength(2))
+      expect(posts[1]).toMatchObject({ content: 'Reply by keyboard', parent: 1 })
+    })
+  })
+
+  describe('reply composer', () => {
+    it('names the reply target and labels the reply preview', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root', { username: 'Alice' })])))
+      await client.init()
+      const action = rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-reply-action')!
+      expect(action.textContent).toBe(zhCN.reply)
+      expect(action.getAttribute('aria-label')).toBe('回复 Alice')
+      action.click()
+      const reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+      const preview = reply.querySelector<HTMLElement>('.ecoku-composer-preview')!
+      expect(preview.getAttribute('role')).toBe('region')
+      expect(preview.getAttribute('aria-label')).toBe(zhCN.replyPreview)
+      const counter = reply.querySelector<HTMLElement>('.ecoku-character-count')!
+      expect(reply.querySelector('textarea')?.getAttribute('aria-describedby')?.split(' ')).toContain(counter.id)
+    })
+
+    it('cancels an empty reply with Escape and keeps a non-empty one', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([comment(1, 0, 'Root')])))
+      await client.init()
+      const action = rowOf(container, 1).querySelector<HTMLButtonElement>('.ecoku-reply-action')!
+      action.click()
+      let reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+      const textarea = reply.querySelector<HTMLTextAreaElement>('textarea')!
+      setValue(textarea, 'Keep me')
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      expect(reply.isConnected).toBe(true)
+      setValue(textarea, '   ')
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      expect(container.querySelector('.ecoku-reply-composer')).toBeNull()
+      expect(document.activeElement).toBe(rowOf(container, 1).querySelector('.ecoku-reply-action'))
+      action.click()
+      reply = container.querySelector<HTMLFormElement>('.ecoku-reply-composer')!
+      expect(reply.querySelector('textarea')?.value).toBe('')
+    })
+  })
+
+  describe('sticker panel', () => {
+    const manifest: smoji.SmojiManifest = {
+      version: 1,
+      packs: [
+        { id: 'one', label: 'One', items: [
+          { id: 'a', label: 'A', src: 'https://stickers.example/a.png' },
+          { id: 'b', label: 'B', src: 'https://stickers.example/b.png' },
+          { id: 'c', label: 'C', src: 'https://stickers.example/c.png' },
+        ] },
+        { id: 'two', label: 'Two', items: [{ id: 'd', label: 'D', src: 'https://stickers.example/d.png' }] },
+      ],
+    }
+
+    async function openPanel() {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([], { formConfig: regressionFormConfig })))
+      await client.init()
+      const form = container.querySelector<HTMLFormElement>('.ecoku-composer')!
+      const trigger = form.querySelector<HTMLButtonElement>('.ecoku-smoji-trigger')!
+      const panel = form.querySelector<HTMLElement>('.ecoku-smoji-panel')!
+      return { container, form, trigger, panel }
+    }
+
+    it('is one tab stop moved with arrow keys, Home and End, and closes on Escape', async () => {
+      vi.spyOn(smoji, 'loadSmojiManifest').mockResolvedValue(manifest)
+      const { trigger, panel } = await openPanel()
+      trigger.click()
+      await vi.waitFor(() => expect(panel.querySelectorAll('.ecoku-smoji-item')).toHaveLength(3))
+      const items = () => Array.from(panel.querySelectorAll<HTMLButtonElement>('.ecoku-smoji-item'))
+      const tabs = () => Array.from(panel.querySelectorAll<HTMLButtonElement>('.ecoku-smoji-tab'))
+      const stops = () => [...tabs(), ...items()].filter((control) => control.tabIndex === 0)
+      const press = (key: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(document.activeElement).toBe(items()[0]))
+      expect(stops()).toEqual([items()[0]])
+      press('ArrowRight')
+      expect(document.activeElement).toBe(items()[1])
+      expect(stops()).toEqual([items()[1]])
+      press('End')
+      expect(document.activeElement).toBe(items()[2])
+      press('Home')
+      expect(document.activeElement).toBe(items()[0])
+      press('ArrowLeft')
+      expect(document.activeElement).toBe(items()[0])
+      press('ArrowUp')
+      expect(document.activeElement).toBe(tabs()[0])
+      press('ArrowRight')
+      expect(document.activeElement).toBe(tabs()[1])
+      expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true')
+      expect(items().map((item) => item.title)).toEqual(['D'])
+      press('ArrowDown')
+      expect(document.activeElement).toBe(items()[0])
+      expect(stops()).toEqual([items()[0]])
+      press('Escape')
+      expect(panel.hidden).toBe(true)
+      expect(document.activeElement).toBe(trigger)
+    })
+
+    it('closes when keyboard focus leaves for another control', async () => {
+      vi.spyOn(smoji, 'loadSmojiManifest').mockResolvedValue(manifest)
+      const { form, trigger, panel } = await openPanel()
+      trigger.click()
+      await vi.waitFor(() => expect(panel.querySelectorAll('.ecoku-smoji-item')).toHaveLength(3))
+      const outside = form.querySelector<HTMLButtonElement>('.ecoku-primary-button')!
+      panel.querySelector('.ecoku-smoji-item')!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+      expect(panel.hidden).toBe(true)
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('shows the loading line only when the sticker list is slow', async () => {
+      const pending = deferred<smoji.SmojiManifest>()
+      vi.spyOn(smoji, 'loadSmojiManifest').mockReturnValue(pending.promise)
+      const { trigger, panel } = await openPanel()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      trigger.click()
+      expect(panel.hidden).toBe(false)
+      expect(panel.textContent).toBe('')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(panel.textContent).toBe(zhCN.loadingStickers)
+      pending.resolve(manifest)
+      await vi.waitFor(() => expect(panel.querySelectorAll('.ecoku-smoji-item')).toHaveLength(3))
+      expect(document.activeElement).toBe(panel.querySelector('.ecoku-smoji-item'))
+    })
+
+    it('inserts a sticker through the editing history when the browser supports it', async () => {
+      vi.spyOn(smoji, 'loadSmojiManifest').mockResolvedValue(manifest)
+      const { form, trigger, panel } = await openPanel()
+      const textarea = form.querySelector<HTMLTextAreaElement>('textarea')!
+      setValue(textarea, 'Hi ')
+      const execCommand = vi.fn((command: string, _ui?: boolean, value?: string) => {
+        if (command !== 'insertText') return false
+        textarea.setRangeText(value ?? '', textarea.selectionStart, textarea.selectionEnd, 'end')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      })
+      Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+      try {
+        trigger.click()
+        await vi.waitFor(() => expect(panel.querySelectorAll('.ecoku-smoji-item')).toHaveLength(3))
+        panel.querySelector<HTMLButtonElement>('.ecoku-smoji-item')!.click()
+        expect(execCommand).toHaveBeenCalledWith('insertText', false, expect.stringContaining('![smoji:A]'))
+        expect(textarea.value.startsWith('Hi ![smoji:A]')).toBe(true)
+        expect(document.activeElement).toBe(textarea)
+      } finally {
+        delete (document as { execCommand?: unknown }).execCommand
+      }
+    })
+  })
+
+  describe('localized fallbacks', () => {
+    it('labels an unknown comment time in the comment area language', async () => {
+      const { client, container } = createClient(vi.fn<typeof fetch>(async () => listResponse([
+        comment(1, 0, 'Root', { created_at: 'not a time', updated_at: 'not a time' }),
+      ])), 'article-a', { i18n: 'en' })
+      await client.init()
+      expect(rowOf(container, 1).querySelector('.ecoku-comment-time')?.textContent).toContain('Unknown time')
+    })
   })
 })

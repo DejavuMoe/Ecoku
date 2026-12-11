@@ -3,8 +3,11 @@
 
   import { useAdminStore } from '../stores/admin.svelte'
   import { cloneCaptchaSettings, emptyCaptchaSettings } from '../ui'
+  import { messages, saveFailedText } from '../messages'
   import type { CaptchaSettings } from '../types'
   import SaveBar from './SaveBar.svelte'
+  import SettingsState from './SettingsState.svelte'
+  import SettingsNotice from './SettingsNotice.svelte'
 
   const store = useAdminStore()
 
@@ -12,8 +15,11 @@
   let errors = $state<Record<string, string>>({})
   let baseline = $state('')
   let form = $state<HTMLFormElement | null>(null)
-  let dirty = $derived.by(() => Boolean(baseline) && JSON.stringify(draft) !== baseline)
+  // Nothing is shown until the settings have been read: never default values.
+  let ready = $derived(!store.captchaLoading && !store.captchaMessage && Boolean(store.captchaSettings))
+  let dirty = $derived.by(() => ready && Boolean(baseline) && JSON.stringify(draft) !== baseline)
   let errorCount = $derived.by(() => Object.keys(errors).length)
+  let saveErrors = $derived(store.captchaSaveError ? [saveFailedText('captcha', store.captchaSaveError)] : [])
 
   function apply(settings: CaptchaSettings) {
     Object.assign(draft, cloneCaptchaSettings(settings))
@@ -31,10 +37,27 @@
     const changed = dirty
     untrack(() => store.setDirty('security', changed))
   })
+  $effect(() =>
+    store.registerForm({
+      save: () => void save(),
+      discard: () => discard(false)
+    })
+  )
   onDestroy(() => store.setDirty('security', false))
-  function discard() {
+  async function focusHeading() {
+    await tick()
+    document.getElementById('security-title')?.focus()
+  }
+  function clearSaveErrors() {
+    store.captchaSaveError = ''
+    store.captchaConflict = false
+  }
+  function discard(focus = true) {
     if (store.captchaSettings) apply(store.captchaSettings)
     for (const key of Object.keys(errors)) delete errors[key]
+    clearSaveErrors()
+    // The save bar has gone; focus moves to the page title instead of falling to <body>.
+    if (focus) void focusHeading()
   }
 
   $effect.pre(() => {
@@ -60,34 +83,82 @@
     }
   }
 
+  // Every problem in the form, judged on the values as they will be saved (trimmed), without changing them.
+  function collectErrors(): Record<string, string> {
+    const found: Record<string, string> = {}
+    if (draft.provider === 'turnstile') {
+      if (!draft.turnstile.sitekey.trim()) found.turnstileSitekey = 'Sitekey 不能为空'
+      if (!draft.turnstile.secretSet && !draft.turnstile.secret.trim()) found.turnstileSecret = 'Secret key 不能为空'
+    }
+    if (draft.provider === 'cap') {
+      if (!validCapInstance(draft.cap.instanceUrl.trim().replace(/\/+$/, '')))
+        found.capInstanceUrl = '请输入有效的 HTTPS 实例地址'
+      if (!draft.cap.sitekey.trim()) found.capSitekey = 'Site key 不能为空'
+      if (!draft.cap.secretSet && !draft.cap.secret.trim()) found.capSecret = 'Secret key 不能为空'
+    }
+    return found
+  }
+  // Once a field shows an error it is checked again on every change and clears as soon as the value is valid.
+  function recheck() {
+    if (!Object.keys(errors).length) return
+    const fresh = collectErrors()
+    for (const key of Object.keys(errors)) {
+      if (fresh[key]) errors[key] = fresh[key]
+      else delete errors[key]
+    }
+  }
+
   async function save() {
+    if (store.captchaSaving) return
     for (const key of Object.keys(errors)) delete errors[key]
     draft.turnstile.sitekey = draft.turnstile.sitekey.trim()
     draft.turnstile.secret = draft.turnstile.secret.trim()
     draft.cap.instanceUrl = draft.cap.instanceUrl.trim().replace(/\/+$/, '')
     draft.cap.sitekey = draft.cap.sitekey.trim()
     draft.cap.secret = draft.cap.secret.trim()
-
-    if (draft.provider === 'turnstile') {
-      if (!draft.turnstile.sitekey) errors.turnstileSitekey = 'Sitekey 不能为空'
-      if (!draft.turnstile.secretSet && !draft.turnstile.secret) errors.turnstileSecret = 'Secret key 不能为空'
-    }
-    if (draft.provider === 'cap') {
-      if (!validCapInstance(draft.cap.instanceUrl)) errors.capInstanceUrl = '请输入有效的 HTTPS 实例地址'
-      if (!draft.cap.sitekey) errors.capSitekey = 'Site key 不能为空'
-      if (!draft.cap.secretSet && !draft.cap.secret) errors.capSecret = 'Secret key 不能为空'
-    }
+    Object.assign(errors, collectErrors())
     if (Object.keys(errors).length) {
       await tick()
       form?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
       return
     }
+    const sent = JSON.stringify(draft)
+    const secrets = { turnstile: draft.turnstile.secret, cap: draft.cap.secret }
     const saved = await store.saveCaptcha({
       ...draft,
       turnstile: { ...draft.turnstile },
       cap: { ...draft.cap }
     })
-    if (saved) apply(saved)
+    if (!saved) return
+    if (JSON.stringify(draft) === sent) {
+      apply(saved)
+      void focusHeading()
+      return
+    }
+    // Edits typed while the save ran stay; the saved settings become what they are compared with.
+    draft.revision = saved.revision
+    draft.turnstile.secretSet = saved.turnstile.secretSet
+    draft.cap.secretSet = saved.cap.secretSet
+    if (draft.turnstile.secret === secrets.turnstile) draft.turnstile.secret = ''
+    if (draft.cap.secret === secrets.cap) draft.cap.secret = ''
+    baseline = JSON.stringify({ ...$state.snapshot(draft), ...cloneCaptchaSettings(saved) })
+  }
+  // 「载入最新版本」 drops local edits after the usual question; 「继续编辑」 keeps them.
+  function loadLatest() {
+    store.requestNavigation(
+      async () => {
+        clearSaveErrors()
+        await store.loadCaptcha()
+        if (store.captchaMessage || !store.captchaSettings) return
+        store.notify(messages.latestLoaded)
+        void focusHeading()
+      },
+      { copy: messages.loadLatestCopy }
+    )
+  }
+  function keepEditing() {
+    clearSaveErrors()
+    void focusHeading()
   }
 </script>
 
@@ -99,28 +170,24 @@
       <p class="page-lede">人机验证对整个实例生效，同时用于访客评论和管理员登录，不按站点分开。</p>
     </div>
   </header>
-  <div class="layout page-note">
-    {#if store.captchaMessage}<p role="alert" class="in-main notice notice-error">
-        {store.captchaMessage}{#if !store.captchaSettings}<button
-            type="button"
-            disabled={store.captchaBusy}
-            onclick={store.loadCaptcha}
-            class="button">重试</button
-          >{/if}
-      </p>{/if}
-  </div>
-  <form
+  <SettingsNotice conflict={store.captchaConflict} errors={saveErrors} onlatest={loadLatest} onkeep={keepEditing} />
+  <SettingsState
+    heading="security-title" loading={store.captchaLoading} message={store.captchaMessage} {ready} onretry={store.loadCaptcha} />
+  {#if ready}<form
     bind:this={form}
     onsubmit={(event) => {
       event.preventDefault()
       save()
     }}
+    oninput={recheck}
+    onchange={recheck}
+    onfocusout={recheck}
     id="captcha-form"
     novalidate
     aria-labelledby="captcha-title"
     class="doc"
   >
-    <fieldset disabled={store.captchaBusy || !store.captchaSettings}>
+    <fieldset>
       <section class="doc-section layout">
         <div class="in-margin section-margin">
           <h2 id="captcha-title">人机验证</h2>
@@ -222,6 +289,6 @@
         </div>
       </section>
     </fieldset>
-  </form>
-  {#if dirty}<SaveBar busy={store.captchaBusy} {errorCount} onsave={save} ondiscard={discard} />{/if}
+  </form>{/if}
+  {#if dirty}<SaveBar busy={store.captchaSaving} {errorCount} errors={saveErrors} onsave={save} ondiscard={discard} />{/if}
 </section>

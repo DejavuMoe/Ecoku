@@ -10,6 +10,8 @@
 }
 
 .ecoku-comments {
+  container-type: inline-size;
+  container-name: ecoku;
   width: 100%;
   max-width: 720px;
   margin-inline: auto;
@@ -56,6 +58,11 @@
   gap: 12px;
 }
 
+.ecoku-composer-footer,
+.ecoku-composer-end {
+  flex-wrap: wrap;
+}
+
 .ecoku-powered-by {
   text-align: end;
 }
@@ -73,11 +80,12 @@
 .ecoku-smoji-panel {
   position: absolute;
   z-index: 20;
-  right: 0;
+  inset-inline-end: 0;
   bottom: 100%;
   width: min(276px, 100%);
   max-height: 224px;
   overflow: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 
@@ -163,6 +171,13 @@
 }
 
 @media (max-width: 620px) {
+  .ecoku-identity-grid,
+  .ecoku-reply-identity-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container ecoku (max-width: 620px) {
   .ecoku-identity-grid,
   .ecoku-reply-identity-grid {
     grid-template-columns: 1fr;

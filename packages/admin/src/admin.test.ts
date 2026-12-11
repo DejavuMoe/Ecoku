@@ -14,14 +14,16 @@ import SiteManagementView from './components/SiteManagementView.svelte'
 import SmojiContent from './components/SmojiContent.svelte'
 import { adminApi, ApiError } from './api'
 import * as captcha from './captcha'
-import { messages } from './messages'
+import { messages, saveFailedText } from './messages'
 import { createAdminStore } from './stores/admin.svelte'
 import { formatDate, previousDayKey } from './ui'
 import { setAdminTimeZone } from './timezone.svelte'
-import type { CommentPage, CommentReview, NotificationSettings, SiteSummary } from './types'
+import type { CaptchaSettings, CommentPage, CommentReview, NotificationSettings, SiteSummary } from './types'
 import { smojiPlainText, tokenizeAdminSmoji } from './smoji'
 import { commentSearchTerms, highlightSegments, normalizeCommentSearch } from './search'
-import { installAdminTranslations, setAdminLocale } from './i18n.svelte'
+import { installAdminTranslations, setAdminLocale, translateAdminText } from './i18n.svelte'
+import { parseRoute, routeHash } from './route'
+import { normalizeItems, rowIssue } from './listInput'
 
 let testStore = createAdminStore()
 const useAdminStore = () => testStore
@@ -71,7 +73,12 @@ function response(status: number, data: unknown): Response {
 }
 
 beforeEach(() => { testStore = createAdminStore() })
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setAdminTimeZone(undefined); document.body.innerHTML = '' })
+afterEach(() => {
+  cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setAdminTimeZone(undefined); document.body.innerHTML = ''
+  // The signed-in views write their state to the address; each test starts without it.
+  history.replaceState(null, '', location.pathname + location.search)
+  document.documentElement.classList.remove('is-scroll-locked')
+})
 
 it('keeps each mounted admin context independent when replacing the Pinia store', () => {
   const first = createAdminStore()
@@ -162,7 +169,7 @@ describe('verified admin regressions', () => {
     expect(store.pageCount).toBe(0)
     expect(wrapper.get('.pager-status').text()).toBe('1/1')
     expect(wrapper.findAll('.pager-button')).toHaveLength(2)
-    for (const button of wrapper.findAll('.pager-button')) expect(button.attributes('disabled')).toBeDefined()
+    for (const button of wrapper.findAll('.pager-button')) expect(button.attributes('aria-disabled')).toBe('true')
     expect(list).toHaveBeenCalledTimes(1)
     await store.loadComments(true)
     expect(list.mock.calls.map(call => call[2])).toEqual([2, 1])
@@ -181,7 +188,10 @@ describe('verified admin regressions', () => {
     await wrapper.get(selector).setValue('changed-draft')
     await wrapper.get('.save-button').trigger('click')
     await flushPromises()
-    expect(wrapper.get('.notice-error').text()).toBe(messages.serverError)
+    // The failure names its channel, under the page head and in the save bar.
+    const failed = saveFailedText(channel, messages.serverError)
+    expect(wrapper.get('.notice-error').text()).toBe(failed)
+    expect(wrapper.get('.savebar-status').text()).toBe(failed)
     expect(store.dirtyView).toBe('notifications')
     expect((wrapper.get(selector).element as HTMLInputElement).value).toBe('changed-draft')
     await wrapper.get('.save-button').trigger('click')
@@ -192,7 +202,8 @@ describe('verified admin regressions', () => {
     expect(store.dirtyView).toBeNull()
     expect(wrapper.find('.savebar').exists()).toBe(false)
     expect(store.toastMessage).toBe(channel === 'email' ? messages.emailSaved : messages.telegramSaved)
-    expect(store.notificationMessage).toBe('')
+    expect(store.emailSaveError).toBe('')
+    expect(store.telegramSaveError).toBe('')
     expect(wrapper.find('.notice-error').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -209,8 +220,11 @@ describe('verified admin regressions', () => {
     await flushPromises()
     expect(saveEmail).toHaveBeenCalledTimes(1)
     expect(saveTelegram).toHaveBeenCalledTimes(1)
-    expect(store.notificationMessage).toBe(messages.serverError)
-    expect(wrapper.get('.notice-error').text()).toBe(messages.serverError)
+    expect(store.emailSaveError).toBe(messages.serverError)
+    expect(store.telegramSaveError).toBe('')
+    expect(wrapper.get('.notice-error').text()).toBe(saveFailedText('email', messages.serverError))
+    // Only the channel that saved is announced.
+    expect(store.toastMessage).toBe(messages.telegramSaved)
     expect(store.notificationSettings?.email.revision).toBe(2)
     expect(store.notificationSettings?.telegram.revision).toBe(3)
     expect((wrapper.get('#email-user').element as HTMLInputElement).value).toBe('changed-mailer')
@@ -222,7 +236,7 @@ describe('verified admin regressions', () => {
     await flushPromises()
     expect(saveEmail).toHaveBeenCalledTimes(2)
     expect(saveTelegram).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('.notice-error').text()).toBe(messages.serverError)
+    expect(wrapper.get('.notice-error').text()).toBe(saveFailedText('email', messages.serverError))
     wrapper.unmount()
   })
 })
@@ -447,7 +461,7 @@ describe('approved production surface', () => {
     const store = useAdminStore()
     store.authenticated = true; store.sessionReady = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
     store.comments = [comment({ id: 9 }), comment({ id: 8 }), comment()]
-    store.counts = { published: 3, deleted: 0 }; store.total = 3; store.pageCount = 1
+    store.counts = { published: 3, deleted: 0 }; store.total = 3; store.pageCount = 1; store.listShown = true
     let release: ((value: CommentPage) => void) | undefined
     vi.spyOn(adminApi, 'tombstone').mockResolvedValue({ comment: comment({ id: 8, deleted: true, status: 'deleted' }), unchanged: false })
     const list = vi.spyOn(adminApi, 'listComments').mockImplementation(() => new Promise((resolve) => { release = resolve }))
@@ -557,7 +571,11 @@ describe('approved production surface', () => {
     await wrapper.get('.save-button').trigger('click')
     await vi.waitFor(() => expect(store.siteBusy).toBe(false))
     await nextTick()
-    expect(store.siteMessage).toBe(messages.conflict)
+    // A 409 that is not a newer version (no 「其他会话」 in the answer) is a plain failure, named in the save bar.
+    expect(store.siteSaveError).toBe(messages.conflict)
+    expect(store.siteConflict).toBe(false)
+    expect(wrapper.get('.savebar-status').text()).toBe(saveFailedText('site', messages.conflict))
+    expect(wrapper.get('.notice-error').text()).toBe(saveFailedText('site', messages.conflict))
     expect((wrapper.get('#site-name').element as HTMLInputElement).value).toBe('尚未保存的名称')
     expect((wrapper.get('#blogger-passphrase').element as HTMLInputElement).value).toBe('new-private-passphrase')
     expect(wrapper.find('.savebar').exists()).toBe(true)
@@ -565,23 +583,75 @@ describe('approved production surface', () => {
     wrapper.unmount()
   })
 
-  it('locks unloaded instance settings and provides retry after loading fails', async () => {
+  it('shows no instance settings form until it is read and offers 重新读取 after a failed read', async () => {
     const store = useAdminStore()
     store.notificationMessage = messages.serverError; store.captchaMessage = messages.serverError
     const notificationsRetry = vi.spyOn(store, 'loadNotifications').mockResolvedValue()
     const captchaRetry = vi.spyOn(store, 'loadCaptcha').mockResolvedValue()
     const notificationView = mount(NotificationSettingsView, {})
     const securityView = mount(SecurityView, {})
-    expect(notificationView.get('#email-form > fieldset').attributes('disabled')).toBeDefined()
-    expect(notificationView.get('#telegram-form > fieldset').attributes('disabled')).toBeDefined()
-    expect(securityView.get('#captcha-form > fieldset').attributes('disabled')).toBeDefined()
-    expect(notificationView.find('.savebar').exists()).toBe(false)
-    expect(securityView.find('.savebar').exists()).toBe(false)
-    await notificationView.get('.notice button').trigger('click')
-    await securityView.get('.notice button').trigger('click')
+    for (const [view, forms] of [[notificationView, ['#email-form', '#telegram-form']], [securityView, ['#captcha-form']]] as const) {
+      for (const form of forms) expect(view.find(form).exists()).toBe(false)
+      expect(view.get('.service-error h3').text()).toBe('设置没有读取出来')
+      expect(view.get('.service-error p').text()).toBe(messages.serverError)
+      expect(view.get('.service-error button').text()).toBe('重新读取')
+      expect(view.find('.savebar').exists()).toBe(false)
+    }
+    await notificationView.get('.service-error button').trigger('click')
+    await securityView.get('.service-error button').trigger('click')
     expect(notificationsRetry).toHaveBeenCalledTimes(1)
     expect(captchaRetry).toHaveBeenCalledTimes(1)
     notificationView.unmount(); securityView.unmount()
+  })
+
+  it('reads instance settings before showing them, with a quiet line only when reading is slow', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const store = useAdminStore(); store.authenticated = true
+      let finish: ((value: NotificationSettings) => void) | undefined
+      vi.spyOn(adminApi, 'getNotifications').mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+      const loading = store.loadNotifications()
+      const view = mount(NotificationSettingsView, {})
+      await nextTick()
+      // No default values are ever shown, and a quick answer shows nothing at all.
+      expect(view.find('#email-form').exists()).toBe(false)
+      expect(view.find('.settings-wait').exists()).toBe(false)
+      vi.advanceTimersByTime(300)
+      await nextTick()
+      expect(view.get('.settings-wait').text()).toBe('正在读取设置…')
+      expect(view.get('.settings-wait').attributes('role')).toBe('status')
+      finish?.(notifications())
+      await loading
+      await nextTick()
+      expect(view.find('.settings-wait').exists()).toBe(false)
+      expect((view.get('#email-server').element as HTMLInputElement).value).toBe('smtp.example.test')
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps 重新读取 in place and busy while a failed read is retried, then shows the form', async () => {
+    const store = useAdminStore(); store.authenticated = true
+    vi.spyOn(adminApi, 'getCaptcha').mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    await store.loadCaptcha()
+    let finish: ((value: CaptchaSettings) => void) | undefined
+    vi.spyOn(adminApi, 'getCaptcha').mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    const view = mount(SecurityView, { attachTo: document.body })
+    const retry = view.get('.service-error button')
+    ;(retry.element as HTMLElement).focus()
+    await retry.trigger('click')
+    await nextTick()
+    expect(view.get('.service-error button').element).toBe(retry.element)
+    expect(retry.attributes('aria-disabled')).toBe('true')
+    expect(retry.text()).toBe('正在读取…')
+    expect(document.activeElement).toBe(retry.element)
+    await retry.trigger('click')
+    // The failed read and one retry; the second press on the busy button is ignored.
+    expect(adminApi.getCaptcha).toHaveBeenCalledTimes(2)
+    finish?.({ provider: 'off', turnstile: { sitekey: '', secret: '', secretSet: false }, cap: { instanceUrl: '', sitekey: '', secret: '', secretSet: false }, revision: 1 })
+    await flushPromises()
+    expect(view.find('#captcha-form').exists()).toBe(true)
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('security-title'))
+    view.unmount()
   })
 
   it('saves a valid notification channel while retaining the other channel draft and secret', async () => {
@@ -1415,21 +1485,22 @@ describe('comment search', () => {
   it('searches from page 1, keeps the page dimmed until results arrive and keeps the search until the site changes', async () => {
     const store = useAdminStore()
     store.authenticated = true; store.sites = [site(), site({ id: 'site-b' })]; store.selectedSiteId = 'site-a'
-    store.page = 3; store.pageCount = 3; store.comments = [comment()]
+    store.page = 3; store.pageCount = 3; store.comments = [comment()]; store.listShown = true
     let release: ((value: CommentPage) => void) | undefined
     const list = vi.spyOn(adminApi, 'listComments')
       .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
       .mockResolvedValue(page([comment()]))
     const searching = store.searchComments('  Alice 　 上海 ')
     expect(list).toHaveBeenLastCalledWith('site-a', 'published', 1, 20, 'newest', 'Alice 上海', expect.any(AbortSignal))
-    expect([store.queueBusy, store.queueQuiet, store.queueDim]).toEqual([true, true, true])
+    // The shown page stays (dimmed by the view) while the search is on its way.
+    expect([store.queueBusy, store.listShown]).toEqual([true, true])
     expect(store.comments).toHaveLength(1)
     expect(store.resultQuery).toBe('')
     release?.(page([comment({ id: 9 })]))
     expect(await searching).toBe(true)
     expect(store.resultQuery).toBe('Alice 上海')
     expect(store.comments.map((item) => item.id)).toEqual([9])
-    expect(store.queueDim).toBe(false)
+    expect(store.queueBusy).toBe(false)
     expect(await store.searchComments('Alice  上海')).toBe(false)
     expect(list).toHaveBeenCalledTimes(1)
     await store.selectStatus('deleted')
@@ -1437,7 +1508,8 @@ describe('comment search', () => {
     expect(list.mock.calls.slice(1).map((call) => call[5])).toEqual(['Alice 上海', 'Alice 上海'])
     await store.selectSite('site-b')
     expect([store.query, store.resultQuery]).toEqual(['', ''])
-    expect(list).toHaveBeenLastCalledWith('site-b', 'deleted', 1, 20, 'oldest', '', expect.any(AbortSignal))
+    // Another site starts over on its published comments; the sort order stays.
+    expect(list).toHaveBeenLastCalledWith('site-b', 'published', 1, 20, 'oldest', '', expect.any(AbortSignal))
   })
 
   it('searches after a pause, waits for the input method, searches at once on Enter and clears on Escape', async () => {
@@ -1499,7 +1571,7 @@ describe('comment search', () => {
 
   it('keeps the current page on screen, dimmed, while a search is on its way', async () => {
     const store = useAdminStore()
-    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]; store.total = 1
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]; store.total = 1; store.listShown = true
     let release: ((value: CommentPage) => void) | undefined
     vi.spyOn(adminApi, 'listComments').mockImplementation(() => new Promise((resolve) => { release = resolve }))
     const wrapper = mount(CommentManagementView, {})
@@ -1568,5 +1640,593 @@ describe('comment search', () => {
     await flushPromises()
     expect(wrapper.get('.feed-empty').text()).toBe('当前没有已删除评论')
     wrapper.unmount()
+  })
+})
+
+describe('admin v20', () => {
+  const longText = Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行`).join('\n')
+  const signedIn = (sites: SiteSummary[] = [site()], expiresIn = 3600000) => {
+    vi.spyOn(adminApi, 'getLoginConfig').mockResolvedValue({ captcha: { provider: 'off', sitekey: '', instanceUrl: '' }, locale: 'zh-CN', timeZone: 'UTC' })
+    vi.spyOn(adminApi, 'getSession').mockResolvedValue({ expiresAt: new Date(Date.now() + expiresIn).toISOString(), expiresIn: expiresIn / 1000, requiresPasswordChange: false })
+    vi.spyOn(adminApi, 'listSites').mockResolvedValue(sites)
+    return vi.spyOn(adminApi, 'listComments').mockImplementation(async (_site, _status, requested) => ({ ...page([comment()]), page: requested, pageCount: 3, total: 41 }))
+  }
+
+  it('writes only non-secret view state to the address and reads it back with safe defaults', () => {
+    const state = { view: 'comments' as const, selectedSiteId: 'notes', status: 'deleted' as const, page: 2, sort: 'oldest' as const }
+    expect(routeHash(state)).toBe('#/comments?site=notes&status=deleted&page=2&sort=oldest')
+    expect(routeHash({ ...state, status: 'published', page: 1, sort: 'newest' })).toBe('#/comments?site=notes')
+    expect(routeHash({ ...state, view: 'sites' })).toBe('#/sites?site=notes')
+    expect(routeHash({ ...state, view: 'security' })).toBe('#/security')
+    expect(parseRoute('#/comments?site=notes&status=deleted&page=2&sort=oldest')).toEqual({ view: 'comments', site: 'notes', status: 'deleted', page: 2, sort: 'oldest' })
+    expect(parseRoute('#/comments?status=spam&page=-3&sort=random&q=secret')).toEqual({ view: 'comments', site: null, status: 'published', page: 1, sort: 'newest' })
+    expect(parseRoute('#/unknown')).toBeNull()
+    expect(parseRoute('')).toBeNull()
+  })
+
+  it('restores the view from the address after sign-in, keeps it current and never writes the search', async () => {
+    const list = signedIn([site(), site({ id: 'site-b', name: 'B' })])
+    history.replaceState(null, '', '#/comments?site=site-b&status=deleted&page=2&sort=oldest')
+    const store = createAdminStore()
+    const wrapper = render(App, { context: new Map([['admin', store]]) })
+    await vi.waitFor(() => expect(list).toHaveBeenCalled())
+    expect(list).toHaveBeenLastCalledWith('site-b', 'deleted', 2, 20, 'oldest', '', expect.any(AbortSignal))
+    await vi.waitFor(() => expect(location.hash).toBe('#/comments?site=site-b&status=deleted&page=2&sort=oldest'))
+    await store.searchComments('private words')
+    await flushPromises()
+    expect(location.hash).toBe('#/comments?site=site-b&status=deleted&sort=oldest')
+    expect(location.href).not.toContain('private')
+    await store.selectPage(3)
+    await flushPromises()
+    expect(location.hash).toBe('#/comments?site=site-b&status=deleted&page=3&sort=oldest')
+    wrapper.unmount()
+  })
+
+  it('moves Back between views and asks first when the page has unsaved changes', async () => {
+    signedIn()
+    const store = createAdminStore()
+    const wrapper = render(App, { context: new Map([['admin', store]]) })
+    await vi.waitFor(() => expect(location.hash).toBe('#/comments?site=site-a'))
+    await store.switchView('sites')
+    await flushPromises()
+    expect(location.hash).toBe('#/sites?site=site-a')
+    await wrapper.get('#site-name').setValue('未保存的名称')
+    expect(store.dirtyView).toBe('sites')
+    const back = async () => {
+      history.replaceState(null, '', '#/comments?site=site-a')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      await flushPromises()
+    }
+    await back()
+    expect(store.discardRequested).toBe(true)
+    expect(document.documentElement.classList.contains('is-scroll-locked')).toBe(true)
+    // Staying puts the address back.
+    await wrapper.get('dialog .button-quiet').trigger('click')
+    await flushPromises()
+    expect(store.view).toBe('sites')
+    expect(location.hash).toBe('#/sites?site=site-a')
+    expect(document.documentElement.classList.contains('is-scroll-locked')).toBe(false)
+    await back()
+    // A press on the backdrop also stays.
+    wrapper.get('dialog').element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(store.discardRequested).toBe(false)
+    expect(store.view).toBe('sites')
+    await back()
+    await wrapper.get('dialog .button-danger').trigger('click')
+    await flushPromises()
+    expect(store.view).toBe('comments')
+    expect(store.dirtyView).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('warns calmly before the session ends and offers 现在保存 only with unsaved changes', async () => {
+    signedIn([site()], 5 * 60 * 1000 - 1000)
+    const store = createAdminStore()
+    const wrapper = render(App, { context: new Map([['admin', store]]) })
+    await vi.waitFor(() => expect(wrapper.find('.session-banner').exists()).toBe(true))
+    expect(wrapper.get('.session-banner .notice').text()).toBe('登录将在 5 分钟后过期。有未保存的修改时请先保存。')
+    expect(wrapper.find('.session-banner button').exists()).toBe(false)
+    expect(wrapper.find('dialog[open]').exists()).toBe(false)
+    await store.switchView('sites')
+    await flushPromises()
+    await wrapper.get('#site-name').setValue('未保存的名称')
+    const update = vi.spyOn(adminApi, 'updateSite').mockImplementation(async (input) => site({ ...input, revision: 2 }))
+    expect(wrapper.get('.session-banner button').text()).toBe('现在保存')
+    await wrapper.get('.session-banner button').trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.session-banner button').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps sign-in single-flight, says 验证中… then 登录中…, and marks the password after a failure', async () => {
+    let token!: (value: string) => void
+    const challenge = { waitForToken: vi.fn(() => new Promise<string>((resolve) => { token = resolve })), reset: vi.fn(), remove: vi.fn() }
+    vi.spyOn(adminApi, 'getLoginConfig').mockResolvedValue({ captcha: { provider: 'cap', sitekey: 'cap-public', instanceUrl: 'https://cap.example.test' }, locale: 'zh-CN' })
+    vi.spyOn(adminApi, 'getSession').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    vi.spyOn(captcha, 'mountChallenge').mockResolvedValue(challenge)
+    let answer!: (reason: unknown) => void
+    const login = vi.spyOn(adminApi, 'login').mockImplementation(() => new Promise((_resolve, reject) => { answer = reject }))
+    const store = createAdminStore()
+    const wrapper = render(App, { context: new Map([['admin', store]]), attachTo: document.body })
+    await vi.waitFor(() => expect(wrapper.find('.captcha-slot').exists()).toBe(true))
+    await flushPromises()
+    await wrapper.get('#login-username').setValue('admin')
+    await wrapper.get('#login-password').setValue('wrong-password')
+    const button = wrapper.get('button[type="submit"]')
+    ;(button.element as HTMLElement).focus()
+    await wrapper.get('form').trigger('submit')
+    expect(button.text()).toBe('验证中…')
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(document.activeElement).toBe(button.element)
+    await wrapper.get('form').trigger('submit')
+    expect(challenge.waitForToken).toHaveBeenCalledTimes(1)
+    token('verified-token')
+    await flushPromises()
+    expect(button.text()).toBe('登录中…')
+    await wrapper.get('form').trigger('submit')
+    expect(login).toHaveBeenCalledTimes(1)
+    answer(new ApiError(401, 'unauthorized'))
+    await flushPromises()
+    await nextTick()
+    const password = wrapper.get('#login-password')
+    expect(wrapper.get('#login-error').text()).toBe(messages.loginFailed)
+    expect(password.attributes('aria-invalid')).toBe('true')
+    expect(password.attributes('aria-describedby')).toBe('login-error')
+    expect(document.activeElement).toBe(password.element)
+    await password.setValue('another-try')
+    expect(password.attributes('aria-invalid')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('links a first-login error to its field and moves focus there', async () => {
+    const store = useAdminStore(); store.authenticated = true; store.passwordSetupRequired = true
+    const view = mount(FirstLoginSetupView, { attachTo: document.body })
+    await view.get('#setup-password').setValue('short')
+    await view.get('form').trigger('submit')
+    await nextTick()
+    expect(view.get('#setup-error').text()).toBe('新密码至少 12 个字符，且不能超过 72 个 UTF-8 字节。')
+    expect(view.get('#setup-password').attributes('aria-invalid')).toBe('true')
+    expect(view.get('#setup-password').attributes('aria-describedby')).toBe('setup-error')
+    expect(view.get('#setup-username').attributes('aria-invalid')).toBeUndefined()
+    expect(document.activeElement?.id).toBe('setup-password')
+    await view.get('#setup-password').setValue('long-enough-password')
+    await view.get('#setup-confirm').setValue('different-password')
+    await view.get('form').trigger('submit')
+    await nextTick()
+    expect(document.activeElement?.id).toBe('setup-confirm')
+    expect(view.get('#setup-confirm').attributes('aria-describedby')).toBe('setup-error')
+    view.unmount()
+  })
+
+  it('follows the tabs pattern for comment status and ignores the keys while loading', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]; store.listShown = true
+    let release: ((value: CommentPage) => void) | undefined
+    const list = vi.spyOn(adminApi, 'listComments').mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    const published = wrapper.get('#tab-published')
+    const deleted = wrapper.get('#tab-deleted')
+    expect([published.attributes('tabindex'), deleted.attributes('tabindex')]).toEqual(['0', '-1'])
+    expect(published.attributes('aria-controls')).toBe('comment-feed')
+    expect(wrapper.get('#comment-feed').attributes('role')).toBe('tabpanel')
+    expect(wrapper.get('#comment-feed').attributes('aria-labelledby')).toBe('tab-published')
+    ;(published.element as HTMLElement).focus()
+    await published.trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(deleted.element)
+    expect(list).toHaveBeenLastCalledWith('site-a', 'deleted', 1, 20, 'newest', '', expect.any(AbortSignal))
+    expect([published.attributes('tabindex'), deleted.attributes('tabindex')]).toEqual(['-1', '0'])
+    // Loading: the list stays, dimmed; the tabs are busy but keep focus, and the keys do nothing.
+    expect(wrapper.get('.feed').classes()).toContain('is-pending')
+    expect(deleted.attributes('aria-disabled')).toBe('true')
+    await deleted.trigger('keydown', { key: 'Home' })
+    expect(document.activeElement).toBe(deleted.element)
+    expect(list).toHaveBeenCalledTimes(1)
+    release?.(page([]))
+    await flushPromises()
+    await deleted.trigger('keydown', { key: 'Home' })
+    expect(document.activeElement).toBe(published.element)
+    expect(list).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('keeps focus on busy controls: refresh, pager and the sort trigger', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]
+    store.listShown = true; store.pageCount = 2; store.total = 21
+    let release: ((value: CommentPage) => void) | undefined
+    const list = vi.spyOn(adminApi, 'listComments').mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    const next = wrapper.findAll('.pager-button')[1]!
+    ;(next.element as HTMLElement).focus()
+    await next.trigger('click')
+    expect(list).toHaveBeenLastCalledWith('site-a', 'published', 2, 20, 'newest', '', expect.any(AbortSignal))
+    for (const control of [next, wrapper.get('.icon-button'), wrapper.get('.quiet-trigger')]) {
+      expect(control.attributes('aria-disabled')).toBe('true')
+      expect(control.attributes('disabled')).toBeUndefined()
+    }
+    expect(document.activeElement).toBe(next.element)
+    await next.trigger('click')
+    await wrapper.get('.icon-button').trigger('click')
+    await wrapper.get('.quiet-trigger').trigger('click')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+    release?.({ ...page([comment({ id: 30 })]), page: 2, pageCount: 2, total: 21 })
+    await flushPromises()
+    expect(store.page).toBe(2)
+    expect(store.listScroll).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('shows the skeleton only when there is no list and the load is slow, and turns the refresh icon late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const store = useAdminStore()
+      store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+      let release: ((value: CommentPage) => void) | undefined
+      vi.spyOn(adminApi, 'listComments').mockImplementation(() => new Promise((resolve) => { release = resolve }))
+      const wrapper = mount(CommentManagementView, {})
+      const first = store.loadComments()
+      await nextTick()
+      expect(wrapper.find('.skeleton-entry').exists()).toBe(false)
+      expect(wrapper.get('.icon-button').classes()).not.toContain('is-spinning')
+      vi.advanceTimersByTime(300)
+      await nextTick()
+      expect(wrapper.find('.skeleton-entry').exists()).toBe(true)
+      expect(wrapper.get('.icon-button').classes()).toContain('is-spinning')
+      release?.(page([comment()]))
+      await first
+      await nextTick()
+      expect(wrapper.find('.skeleton-entry').exists()).toBe(false)
+      expect(wrapper.find('#c-7').exists()).toBe(true)
+      // A refresh keeps the list on screen, dimmed.
+      const second = store.loadComments(true)
+      await nextTick()
+      expect(wrapper.get('.feed').classes()).toContain('is-pending')
+      vi.advanceTimersByTime(300)
+      await nextTick()
+      expect(wrapper.find('.skeleton-entry').exists()).toBe(false)
+      expect(wrapper.find('#c-7').exists()).toBe(true)
+      release?.(page([comment()]))
+      await second
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps a failed delete open with its reason and focuses its button to try again', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]; store.listShown = true
+    vi.spyOn(adminApi, 'tombstone').mockRejectedValue(new ApiError(503, 'unavailable'))
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    await wrapper.get('#c-7 .is-danger').trigger('click')
+    await wrapper.get('#c-7 .entry-confirm .button-danger').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.get('#c-7 .entry-confirm .confirm-error').text()).toBe(messages.serverError)
+    expect(document.activeElement).toBe(wrapper.get('#c-7 .entry-confirm .button-danger').element)
+    // Escape anywhere inside the comment backs out.
+    await wrapper.get('#c-7 .entry-copy').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    expect(wrapper.find('#c-7 .entry-confirm').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('#c-7 .is-danger').element)
+    wrapper.unmount()
+  })
+
+  it('reads the page again after a delete meets a comment that is already gone', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+    store.comments = [comment({ id: 8 }), comment()]; store.listShown = true
+    vi.spyOn(adminApi, 'tombstone').mockRejectedValue(new ApiError(404, 'not found'))
+    const list = vi.spyOn(adminApi, 'listComments').mockResolvedValue(page([comment({ id: 8 })]))
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    await wrapper.get('#c-7 .is-danger').trigger('click')
+    await wrapper.get('#c-7 .entry-confirm .button-danger').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('#c-7').exists()).toBe(false)
+    expect(store.toastMessage).toBe(messages.notFound)
+    expect(document.activeElement?.id).toBe('comments-title')
+    wrapper.unmount()
+  })
+
+  it('selects a comment on click, but not from its links or while text is selected, without a detail request', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment({ id: 8 }), comment()]
+    const detail = vi.spyOn(adminApi, 'getComment')
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    await wrapper.get('#c-7 .entry-copy').trigger('click')
+    expect(wrapper.get('#c-7').attributes('aria-current')).toBe('true')
+    const selection = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '正文' } as Selection)
+    await wrapper.get('#c-8 .entry-copy').trigger('click')
+    expect(wrapper.get('#c-8').attributes('aria-current')).toBeUndefined()
+    selection.mockRestore()
+    wrapper.get('#c-8 .entry-site').element.addEventListener('click', (event) => event.preventDefault())
+    await wrapper.get('#c-8 .entry-site').trigger('click')
+    expect(wrapper.get('#c-8').attributes('aria-current')).toBeUndefined()
+    expect(detail).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('offers the other status when only it has matches, and changes the placeholder for deleted comments', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+    const list = vi.spyOn(adminApi, 'listComments').mockResolvedValue({ ...page([]), counts: { published: 0, deleted: 2 } })
+    await store.searchComments('#486')
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    expect(wrapper.get('.search-input').attributes('placeholder')).toBe('搜索昵称、邮箱、正文或页面')
+    const rescue = wrapper.get('.search-empty-actions .button')
+    expect(rescue.text()).toBe('已删除中有 2 条匹配')
+    expect(wrapper.get('.search-empty-actions .quiet-link').text()).toBe('清除搜索')
+    await rescue.trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith('site-a', 'deleted', 1, 20, 'newest', '#486', expect.any(AbortSignal))
+    expect(document.activeElement?.id).toBe('tab-deleted')
+    expect(wrapper.get('.search-input').attributes('placeholder')).toBe('按文章标题、页面 key 或 #编号搜索')
+    wrapper.unmount()
+  })
+
+  it('cuts a long body with 展开全文 and shows every body whole while searching', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+    store.comments = [comment({ content: longText }), comment({ id: 8, content: '短评' })]
+    const wrapper = mount(CommentManagementView, {})
+    const copy = wrapper.get('#copy-7')
+    const more = wrapper.get('#c-7 .entry-more')
+    expect(copy.classes()).toContain('is-clamped')
+    expect([more.text(), more.attributes('aria-expanded'), more.attributes('aria-controls')]).toEqual(['展开全文', 'false', 'copy-7'])
+    expect(wrapper.find('#c-8 .entry-more').exists()).toBe(false)
+    await more.trigger('click')
+    expect(copy.classes()).not.toContain('is-clamped')
+    expect([more.text(), more.attributes('aria-expanded')]).toEqual(['收起', 'true'])
+    vi.spyOn(adminApi, 'listComments').mockResolvedValue(page([comment({ content: longText })]))
+    await store.searchComments('第')
+    await nextTick()
+    expect(wrapper.find('#c-7 .entry-more').exists()).toBe(false)
+    expect(wrapper.get('#copy-7').classes()).not.toContain('is-clamped')
+    wrapper.unmount()
+  })
+
+  it('works out 今天 and 昨天 again when the tab comes back, and retries a failed load once when online', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-08-13T10:00:00Z'))
+      setAdminTimeZone('UTC')
+      const store = useAdminStore()
+      store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'; store.comments = [comment()]
+      const wrapper = mount(CommentManagementView, {})
+      expect(wrapper.get('.day-name').text()).toBe('今天')
+      vi.setSystemTime(new Date('2026-08-14T10:00:00Z'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(wrapper.get('.day-name').text()).toBe('昨天')
+      const list = vi.spyOn(adminApi, 'listComments').mockRejectedValueOnce(new ApiError(0, 'offline')).mockResolvedValue(page([comment()]))
+      await store.loadComments()
+      await nextTick()
+      expect(wrapper.find('.service-error').exists()).toBe(true)
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      expect(list).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('.service-error').exists()).toBe(false)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('focuses the site ID for a new site and does not ask to discard when the current site is picked again', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site(), site({ id: 'site-b', name: 'B' })]; store.selectedSiteId = 'site-a'
+    const wrapper = mount(SiteManagementView, { attachTo: document.body })
+    await wrapper.get('#site-name').setValue('未保存的名称')
+    const navigate = vi.spyOn(store, 'requestNavigation')
+    await wrapper.get('.site-trigger').trigger('click')
+    await nextTick()
+    await wrapper.get('.site-option[aria-selected="true"]').trigger('click')
+    expect(navigate).not.toHaveBeenCalled()
+    expect(store.discardRequested).toBe(false)
+    navigate.mockRestore()
+    await wrapper.get('.savebar .button-quiet').trigger('click')
+    await nextTick()
+    expect(document.activeElement?.id).toBe('sites-title')
+    await wrapper.get('#new-site-button').trigger('click')
+    await nextTick(); await nextTick()
+    expect(document.activeElement?.id).toBe('site-id')
+    wrapper.unmount()
+  })
+
+  it('moves through the site menu with one tab stop, type-ahead, Home/End and Escape', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.selectedSiteId = 'site-b'
+    store.sites = [site({ id: 'site-a', name: 'Alpha' }), site({ id: 'site-b', name: 'Beta' }), site({ id: 'site-c', name: 'Bravo' })]
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    const trigger = wrapper.get('.site-trigger')
+    ;(trigger.element as HTMLElement).focus()
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await nextTick()
+    const options = () => wrapper.findAll('.site-option')
+    expect(document.activeElement).toBe(options()[1]!.element)
+    expect(options().map((option) => option.attributes('tabindex'))).toEqual(['-1', '0', '-1'])
+    await options()[1]!.trigger('keydown', { key: 'b' })
+    expect(document.activeElement).toBe(options()[2]!.element)
+    await options()[2]!.trigger('keydown', { key: 'Home' })
+    expect(document.activeElement).toBe(options()[0]!.element)
+    await options()[0]!.trigger('keydown', { key: 'End' })
+    expect(document.activeElement).toBe(options()[2]!.element)
+    expect(options().map((option) => option.attributes('tabindex'))).toEqual(['-1', '-1', '0'])
+    await options()[2]!.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.site-menu').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
+  })
+
+  it('jumps to a site by its ID when the name cannot be typed with one key', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.selectedSiteId = 'archive'
+    store.sites = [site({ id: 'archive', name: 'Archive' }), site({ id: 'notes', name: '笔记' }), site({ id: 'blog', name: '博客' })]
+    const wrapper = mount(CommentManagementView, { attachTo: document.body })
+    const trigger = wrapper.get('.site-trigger')
+    ;(trigger.element as HTMLElement).focus()
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await nextTick()
+    const options = () => wrapper.findAll('.site-option')
+    await options()[0]!.trigger('keydown', { key: 'n' })
+    expect(document.activeElement).toBe(options()[1]!.element)
+    // A pause ends the typed prefix; a name still matches as before.
+    await new Promise((resolve) => setTimeout(resolve, 550))
+    await options()[1]!.trigger('keydown', { key: '博' })
+    expect(document.activeElement).toBe(options()[2]!.element)
+    wrapper.unmount()
+  })
+
+  it('keeps the server order of sites after creating one', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site({ id: 'b-site', name: 'Zed' }), site({ id: 'd-site', name: 'Alpha' })]; store.selectedSiteId = 'b-site'
+    vi.spyOn(adminApi, 'createSite').mockResolvedValue(site({ id: 'c-site', name: 'Aardvark' }))
+    vi.spyOn(adminApi, 'updateSite').mockImplementation(async (input) => site({ ...input, name: 'AAA' }))
+    await store.saveSite(site({ id: 'c-site' }), true)
+    expect(store.sites.map((item) => item.id)).toEqual(['b-site', 'c-site', 'd-site'])
+    await store.saveSite(site({ id: 'd-site' }), false)
+    expect(store.sites.map((item) => item.id)).toEqual(['b-site', 'c-site', 'd-site'])
+  })
+
+  it('keeps edits typed while a site save runs, with the save bar still showing them', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+    let finish: ((value: SiteSummary) => void) | undefined
+    vi.spyOn(adminApi, 'updateSite').mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    const wrapper = mount(SiteManagementView, { attachTo: document.body })
+    await wrapper.get('#site-name').setValue('第一次保存')
+    await wrapper.get('.save-button').trigger('click')
+    expect(wrapper.get('.save-button').attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('.save-button').text()).toBe('保存中…')
+    expect(wrapper.get('.savebar-status').text()).toBe('正在保存…')
+    await wrapper.get('#site-name').setValue('保存时继续输入')
+    finish?.(site({ name: '第一次保存', revision: 2 }))
+    await flushPromises()
+    expect((wrapper.get('#site-name').element as HTMLInputElement).value).toBe('保存时继续输入')
+    expect(wrapper.find('.savebar').exists()).toBe(true)
+    expect(store.dirtyView).toBe('sites')
+    await wrapper.get('#site-name').setValue('第一次保存')
+    expect(wrapper.find('.savebar').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows a field error on save, re-checks it on input and counts fixes live', async () => {
+    const store = useAdminStore()
+    store.authenticated = true; store.sites = [site()]; store.selectedSiteId = 'site-a'
+    const update = vi.spyOn(adminApi, 'updateSite')
+    const wrapper = mount(SiteManagementView, { attachTo: document.body })
+    await wrapper.get('#site-url').setValue('not a url')
+    await wrapper.get('#site-url').trigger('focusout')
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    await wrapper.get('#site-placeholder').setValue('')
+    await wrapper.get('.save-button').trigger('click')
+    await nextTick()
+    expect(update).not.toHaveBeenCalled()
+    expect(wrapper.get('.savebar-status').text()).toBe('有 2 处需要修改')
+    await wrapper.get('#site-url').setValue('https://blog.example.test')
+    expect(wrapper.get('#site-url').attributes('aria-invalid')).toBe('false')
+    expect(wrapper.get('.savebar-status').text()).toBe('有 1 处需要修改')
+    await wrapper.get('#site-placeholder').setValue('写点什么')
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(wrapper.get('.savebar-status').text()).toBe('有未保存的修改')
+    wrapper.unmount()
+  })
+
+  it('offers 载入最新版本 or 继续编辑 when the settings were changed elsewhere', async () => {
+    const store = useAdminStore(); store.authenticated = true
+    const saved: CaptchaSettings = { provider: 'turnstile', turnstile: { sitekey: 'public', secret: '', secretSet: true }, cap: { instanceUrl: '', sitekey: '', secret: '', secretSet: false }, revision: 4 }
+    store.captchaSettings = saved
+    vi.spyOn(adminApi, 'saveCaptcha').mockRejectedValue(new ApiError(409, '验证设置已被其他会话更新'))
+    const latest = vi.spyOn(adminApi, 'getCaptcha').mockResolvedValue({ ...saved, turnstile: { sitekey: 'newer', secret: '', secretSet: true }, revision: 5 })
+    const wrapper = mount(SecurityView, { attachTo: document.body })
+    await wrapper.get('#turnstile-sitekey').setValue('mine')
+    await wrapper.get('.save-button').trigger('click')
+    await flushPromises()
+    expect(store.captchaConflict).toBe(true)
+    expect(wrapper.get('.notice-warn').text()).toContain('设置已在别处被修改。')
+    expect(wrapper.get('.savebar-status').text()).toBe(saveFailedText('captcha', messages.settingsConflict))
+    await wrapper.get('.notice-actions .button-quiet').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.notice-actions').exists()).toBe(false)
+    expect(document.activeElement?.id).toBe('security-title')
+    expect((wrapper.get('#turnstile-sitekey').element as HTMLInputElement).value).toBe('mine')
+    await wrapper.get('.save-button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.notice-actions .button').trigger('click')
+    expect(store.discardRequested).toBe(true)
+    expect(store.discardCopy).toBe(messages.loadLatestCopy)
+    store.resolveNavigation(true)
+    await flushPromises()
+    expect(latest).toHaveBeenCalledTimes(1)
+    expect((wrapper.get('#turnstile-sitekey').element as HTMLInputElement).value).toBe('newer')
+    expect(store.toastMessage).toBe(messages.latestLoaded)
+    expect(store.dirtyView).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('announces both channels in one message and shows 正在发送… while a test is on its way', async () => {
+    const store = useAdminStore(); store.authenticated = true; store.notificationSettings = notifications()
+    vi.spyOn(adminApi, 'saveEmail').mockImplementation(async (settings) => ({ ...settings, revision: 3 }))
+    vi.spyOn(adminApi, 'saveTelegram').mockImplementation(async (settings) => ({ ...settings, token: '', revision: 3 }))
+    let sent: (() => void) | undefined
+    const test = vi.spyOn(adminApi, 'testEmail').mockImplementation(() => new Promise((resolve) => { sent = () => resolve(undefined) }))
+    const wrapper = mount(NotificationSettingsView, { attachTo: document.body })
+    await wrapper.get('#email-user').setValue('changed')
+    await wrapper.get('#telegram-token').setValue('new-token')
+    await wrapper.get('.save-button').trigger('click')
+    await flushPromises()
+    expect(store.toastMessage).toBe(messages.notificationsSaved)
+    expect(document.activeElement?.id).toBe('notifications-title')
+    const button = wrapper.get('#email-test')
+    ;(button.element as HTMLElement).focus()
+    await button.trigger('click')
+    await nextTick()
+    const feedback = wrapper.get('#email-test + .feedback')
+    expect(feedback.text()).toBe('正在发送…')
+    expect(feedback.classes()).toContain('is-pending')
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    expect(test).toHaveBeenCalledTimes(1)
+    sent?.()
+    await flushPromises()
+    expect(feedback.text()).toBe('测试邮件已发送')
+    wrapper.unmount()
+  })
+
+  it('merges recipients without regard to case and keeps the first spelling', () => {
+    expect(normalizeItems('email', ['Owner@Example.com', ' owner@example.com ', 'b@example.com'])).toEqual(['Owner@Example.com', 'b@example.com'])
+    expect(rowIssue('email', ['Owner@Example.com', 'OWNER@example.com'], 1)).toEqual({ text: '与第 1 项重复，保存时合并', soft: true })
+  })
+
+  it('translates the new states, failures and warnings', () => {
+    setAdminLocale('en')
+    try {
+      expect(translateAdminText('邮件设置保存失败：服务端暂时无法完成操作，数据没有被修改。')).toBe('Email settings could not be saved: The server could not complete the operation; no data was changed.')
+      expect(translateAdminText('登录将在 1 分钟后过期。有未保存的修改时请先保存。')).toBe('Your session expires in 1 minute. Save any unsaved changes first.')
+      expect(translateAdminText('已删除中有 2 条匹配')).toBe('2 matches in deleted')
+      expect(translateAdminText('展开全文')).toBe('Show all')
+      setAdminLocale('zh-Hant')
+      expect(translateAdminText('Telegram 设置保存失败：设置已在别处被修改。')).toBe('Telegram 設定儲存失敗：設定已在別處被修改。')
+      expect(translateAdminText('已发布中有 3 条匹配')).toBe('已發布中有 3 則符合')
+    } finally { setAdminLocale('zh-CN') }
+  })
+
+  it('styles busy controls like disabled ones and adds the v20 edge-state rules', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const css = fs.readFileSync(path.join(here, 'style.css'), 'utf8')
+    expect(css).toContain('[aria-disabled="true"] { cursor: not-allowed; }')
+    expect(css).toContain('.button[aria-disabled="true"] { opacity: 0.38; }')
+    expect(css).toMatch(/\.site-menu \{[^}]*overscroll-behavior: contain;/)
+    expect(css).toMatch(/^\.setting \{[^}]*grid-template-columns: minmax\(var\(--label-w\), max-content\) minmax\(0, 1fr\);/m)
+    expect(css).toMatch(/^\.rule \{[^}]*grid-template-columns: minmax\(var\(--label-w\), max-content\) minmax\(0, 1fr\);/m)
+    expect(css).toMatch(/\.savebar-status \{[^}]*font-variant-numeric: tabular-nums;/)
+    expect(css).toContain('border-radius: calc(var(--radius) + var(--savebar-pad));')
+    expect(css).toContain('width: max(100%, 44px); height: max(100%, 44px);')
+    expect(css).toMatch(/@media \(forced-colors: active\) \{[^@]*mark\.hit \{ outline: 1px solid CanvasText;/)
+    expect(css).toContain('html.is-scroll-locked { overflow: hidden; }')
   })
 })

@@ -48,20 +48,22 @@ These variable names match the Hugo PaperMod theme, so in PaperMod you usually d
 | `--ecoku-code-bg` | `var(--code-bg, #ece7de)` | Not used by the default styles; reserved for custom styles |
 | `--ecoku-accent` | Vermilion `#c8553a` mixed with `--ecoku-primary` | Blogger badge, link hover |
 | `--ecoku-danger` | `var(--ecoku-accent)` | Form error messages and invalid fields |
-| `--ecoku-focus` | `--ecoku-primary` at 40% opacity | Keyboard focus ring; set to `transparent` to hide it |
+| `--ecoku-focus` | `var(--ecoku-primary)` | 2px keyboard focus ring (the Cap checkbox uses it at 40% opacity); set to `transparent` to hide it |
 | `--ecoku-radius` | `6px` | Corner radius of cards, menus, panels and buttons |
 | `--ecoku-radius-sm` | `3px` | Corner radius of menu items, sticker cells and checkboxes |
 | `--ecoku-shadow` | Light two-layer shadow | Sort menu and sticker panel |
 | `--ecoku-font-mono` | Maple Mono, falling back to the system monospace font | Times, `[+]` / `[-]`, character counts, page numbers |
 | `--ecoku-font-size` | `15px` | Body text and inputs |
 | `--ecoku-font-size-small` | `13px` | Metadata, labels, buttons |
-| `--ecoku-font-size-title` | `22px` (`20px` on narrow screens) | The **N comments** heading |
-| `--ecoku-thread-indent` | `22px` (`14px` on narrow screens) | Indent per reply level; stops growing after level four |
+| `--ecoku-font-size-title` | `22px` (`20px` when narrow) | The **N comments** heading |
+| `--ecoku-thread-indent` | `22px` (`14px` when narrow) | Indent per reply level; stops growing after level four |
 | `--ecoku-thread-line` | An opaque mix of `--ecoku-border` and `--ecoku-theme` | Reply connector color |
 | `--ecoku-thread-line-width` | `2px` | Reply connector width |
-| `--ecoku-thread-x` | `6px` (`4px` on narrow screens) | Distance from the start of the parent's author line to the vertical line |
-| `--ecoku-thread-gap` | `5px` (`3px` on narrow screens) | Gap between the end of the elbow and the reply's author name |
-| `--ecoku-thread-radius` | `8px` (`6px` on narrow screens) | Elbow corner radius |
+| `--ecoku-thread-x` | `6px` (`4px` when narrow) | Distance from the start of the parent's author line to the vertical line |
+| `--ecoku-thread-gap` | `5px` (`3px` when narrow) | Gap between the end of the elbow and the reply's author name |
+| `--ecoku-thread-radius` | `8px` (`6px` when narrow) | Elbow corner radius |
+
+"Narrow" means the comment area itself is at most 620px wide, on a phone or in a narrow column of a wide page. A value you set on `.ecoku-comments` applies at every width.
 
 Reply connectors are drawn only between a parent and its replies at levels two to four: each reply connects to its own author line with a rounded elbow, and the vertical line continues down only while a later sibling reply follows. Deeper replies draw no line and name the comment they answer with "@name".
 
@@ -89,7 +91,7 @@ With `data-css-url="none"`, Ecoku neither injects nor loads any styles. The comm
 
 When writing styles, you can follow these conventions from the default styles:
 
-- Replies are indented 22px per level, 14px on narrow screens (≤ 620px), up to 3 levels. `--ecoku-depth` (0 to 3) on the element gives the current level.
+- Replies are indented 22px per level, 14px when narrow, up to 3 levels. `--ecoku-depth` (0 to 3) on the element gives the current level.
 - The collapse button `[+]` / `[-]` has a fixed width of `3ch`, so content on the same line doesn't shift when it toggles.
 - The name, time, collapse button and **Reply** sit on one line, aligned on the baseline.
 - The Turnstile widget is no more than 300px wide; the Cap widget is 260×58px.

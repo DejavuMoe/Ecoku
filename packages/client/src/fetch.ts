@@ -267,9 +267,16 @@ async function requestJSON<T>(
   }
 }
 
+/**
+ * A list page by number, or the page that holds a comment's root thread. With `around`
+ * the server reports the page it chose in `page`, and returns page 1 when the comment is
+ * not a public comment of this site and page key.
+ */
+export type CommentListTarget = number | { around: number }
+
 export async function fetchComments(
   config: ResolvedEcokuConfig,
-  page: number,
+  target: CommentListTarget,
   sort: CommentSort | undefined,
   signal?: AbortSignal,
   prefetch?: EcokuListPrefetch | null,
@@ -277,7 +284,8 @@ export async function fetchComments(
   const url = apiURL(config, 'api/comment/list')
   url.searchParams.set('siteId', config.siteId)
   url.searchParams.set('key', config.pageKey)
-  url.searchParams.set('page', String(page))
+  if (typeof target === 'number') url.searchParams.set('page', String(target))
+  else url.searchParams.set('around', String(target.around))
   url.searchParams.set('pageSize', String(config.pageSize))
   if (sort) url.searchParams.set('sort', sort)
   let adopted: EcokuListPrefetch | undefined
@@ -295,7 +303,7 @@ export async function fetchComments(
     comments,
     rootTotal: asNonNegativeInteger(payload.total, 0),
     commentTotal: asNonNegativeInteger(payload.commentTotal, comments.length),
-    page: asPositiveInteger(payload.page, page),
+    page: asPositiveInteger(payload.page, typeof target === 'number' ? target : 1),
     pageSize: asPositiveInteger(payload.pageSize, config.pageSize),
     pageCount: asNonNegativeInteger(payload.pageCount, 0),
     formConfig: normalizeFormConfig(payload.formConfig),

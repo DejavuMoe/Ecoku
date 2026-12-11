@@ -80,6 +80,9 @@ GET /api/comment/list?siteId=blog&key=/posts/hello-world/&page=1&pageSize=10&sor
 | `page` | 否 | 根評論頁碼，預設 `1`。 |
 | `pageSize` | 否 | 每頁根評論數，1～100，預設 `10`。 |
 | `sort` | 否 | `newest` 或 `oldest`，預設使用站點設定。 |
+| `around` | 否 | 評論 ID。回傳這則評論所在討論串的那一頁，用來取代 `page`。 |
+
+傳入 `around` 時，伺服器找到這則評論所屬的根評論，依 `sort` 與 `pageSize` 算出它所在的頁，回傳該頁並把頁碼寫在 `page` 中。評論不存在或不屬於該站點與頁面時回傳第 1 頁，回應中不會有這則評論。`around` 無效，或與 `page`、`parentId`、`afterId` 同時使用時回傳 `400`。
 
 回傳目前頁面的根評論，**以及它們的全部回覆**：
 
@@ -146,6 +149,7 @@ GET /api/comment/list?siteId=blog&key=/posts/hello-world/&page=1&pageSize=10&sor
 | --- | --- |
 | `total` | 根評論總數，用於分頁。 |
 | `commentTotal` | 從根評論可到達的全部評論數（含回覆與墓碑）。 |
+| `page` | 本次回傳的頁碼。使用 `around` 時為該評論所在的頁。 |
 | `pageCount` | 總頁數。 |
 | `timeZone` | 伺服器端的顯示時區（IANA 名稱）。 |
 | `formConfig` | 該站點的評論表單設定，見下表。 |

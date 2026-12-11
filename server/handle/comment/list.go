@@ -75,6 +75,7 @@ func PublicListBudget(c *gin.Context) {
 
 // GetComments returns complete root threads within a fixed budget. Explicit
 // parentId requests use single-level cursor pagination without tree expansion.
+// around=<id> replaces page and returns the page holding that comment's thread.
 func GetComments(c *gin.Context) {
 	ctx := c.Request.Context()
 	// The site and its Origin binding are checked on every request, cached or
@@ -148,6 +149,11 @@ func GetComments(c *gin.Context) {
 		utils.SendError(c, http.StatusBadRequest, "parentId/afterId 无效，不能与 page 或 sort 混用")
 		return
 	}
+	aroundID, aroundMode, err := parseAround(c)
+	if err != nil {
+		utils.SendError(c, http.StatusBadRequest, "around 无效，不能与 page、parentId 或 afterId 混用")
+		return
+	}
 	var comments []model.Comment
 	var total, commentTotal int64
 	var hasMore bool
@@ -162,6 +168,11 @@ func GetComments(c *gin.Context) {
 		commentTotal, total, children, err = countPublicComments(db, siteID, key)
 		if err != nil {
 			return err
+		}
+		if aroundMode {
+			if page, err = publicPageAround(db, siteID, key, sortOrder, children, uint(aroundID), pageSize); err != nil {
+				return err
+			}
 		}
 		// Compare before multiplying so huge pages cannot overflow to page 1.
 		if int64(page-1) > total/int64(pageSize) {
@@ -264,7 +275,7 @@ var publicListCache = model.NewVersionedCache[string, publicListEntry](1024, 32<
 func publicListCacheKey(c *gin.Context) string {
 	query := c.Request.URL.Query()
 	var key strings.Builder
-	for _, name := range []string{"siteId", "key", "page", "pageSize", "sort", "parentId", "afterId"} {
+	for _, name := range []string{"siteId", "key", "page", "pageSize", "sort", "parentId", "afterId", "around"} {
 		// Quoting keeps the key unambiguous for any parameter content.
 		key.WriteString(strconv.Quote(name))
 		for _, value := range query[name] {
@@ -344,6 +355,58 @@ func parseChildCursor(c *gin.Context) (uint64, uint64, bool, error) {
 		afterID, err = strconv.ParseUint(values[0], 10, 63)
 	}
 	return parentID, afterID, true, err
+}
+
+// parseAround reads the optional around=<comment id>. It names a page by a
+// comment, so it cannot be combined with page or the child cursor.
+func parseAround(c *gin.Context) (uint64, bool, error) {
+	query := c.Request.URL.Query()
+	values, exists := query["around"]
+	if !exists {
+		return 0, false, nil
+	}
+	if len(values) != 1 || query.Has("page") || query.Has("parentId") || query.Has("afterId") {
+		return 0, true, strconv.ErrSyntax
+	}
+	id, err := strconv.ParseUint(values[0], 10, 63)
+	if err != nil || id == 0 {
+		return 0, true, strconv.ErrSyntax
+	}
+	return id, true, nil
+}
+
+// publicPageAround returns the page, in the requested order, whose root thread
+// contains id. An id outside this site and page key falls back to page 1; the
+// caller sees it is missing from the returned data.
+func publicPageAround(db *gorm.DB, siteID, key, sortOrder string, children map[uint][]uint, id uint, pageSize int) (int, error) {
+	parents := make(map[uint]uint)
+	for parent, kids := range children {
+		for _, kid := range kids {
+			parents[kid] = parent
+		}
+	}
+	root := id
+	for steps := 0; ; steps++ {
+		parent, ok := parents[root]
+		if !ok {
+			break
+		}
+		if steps > len(parents) {
+			return 1, nil
+		}
+		root = parent
+	}
+	var rootIDs []uint
+	if err := db.Model(&model.Comment{}).Where("site_id = ? AND mark = ? AND parent_id IS NULL", siteID, key).
+		Order(sortOrder).Limit(maxPublicCountNodes).Pluck("id", &rootIDs).Error; err != nil {
+		return 0, err
+	}
+	for index, rootID := range rootIDs {
+		if rootID == root {
+			return index/pageSize + 1, nil
+		}
+	}
+	return 1, nil
 }
 
 // Read only bounded IDs/edges, never a recursive SQL queue or an unbounded

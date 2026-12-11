@@ -54,6 +54,26 @@ describe('Ecoku hosted loader', () => {
     }
   })
 
+  it('prefetches the page around a linked comment with the URL the SDK requests', async () => {
+    const response = new Response(JSON.stringify({ code: 200, message: 'ok', data: { data: [], total: 0, page: 3, pageCount: 4 } }))
+    const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(response)
+    const prefetch = prefetchCommentList(window, 'https://ecoku.example/', 'blog', '/a/', 10, 42)
+    expect(prefetch?.url).toBe('https://ecoku.example/api/comment/list?siteId=blog&key=%2Fa%2F&around=42&pageSize=10')
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    const container = document.createElement('div')
+    const config = resolveConfig({ container, serverURL: 'https://ecoku.example/', siteId: 'blog', pageKey: '/a/' })
+    const sdkFetch = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', sdkFetch)
+    try {
+      const page = await fetchComments(config, { around: 42 }, undefined, undefined, prefetch)
+      // The server says which page holds the comment.
+      expect(page.page).toBe(3)
+      expect(sdkFetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('aborts a prefetch the SDK cannot use and fetches on its own', async () => {
     const abort = vi.fn()
     const container = document.createElement('div')
@@ -95,6 +115,37 @@ describe('Ecoku hosted loader', () => {
     expect(received.listPrefetch?.url).toBe('https://ecoku.example/api/comment/list?siteId=blog&key=%2Fposts%2Fprefetch%2F&page=1&pageSize=10')
     // An unadopted request is aborted rather than left open.
     await expect(received.listPrefetch?.response).rejects.toThrow('aborted')
+  })
+
+  it.each([
+    ['#ecoku-comment-17', 'around=17'],
+    ['#ecoku-comment-0', 'page=1'],
+    ['#ecoku-comment-x', 'page=1'],
+    ['#comments', 'page=1'],
+  ])('prefetches for the page hash %s with %s', async (hash, expected) => {
+    window.location.hash = hash
+    try {
+      document.body.innerHTML = `
+        <section data-ecoku-comments data-server-url="https://ecoku.example"
+          data-site-id="blog" data-page-key="/posts/linked/">
+          <div data-ecoku-loader><span data-ecoku-status></span>
+            <button data-ecoku-retry type="button" hidden></button></div>
+          <div data-ecoku-mount></div>
+        </section>`
+      let received: { listPrefetch?: { url: string } } = {}
+      const init = vi.fn().mockResolvedValue(undefined)
+      ;(window as Window & { Ecoku?: unknown }).Ecoku = vi.fn(function (this: { init: typeof init }, options: typeof received) {
+        received = options
+        this.init = init
+      })
+      setupEcokuLoader(document, window, 'https://ecoku.example/client/ecoku-loader.js')
+      await vi.waitFor(() => expect(init).toHaveBeenCalledOnce())
+      expect(received.listPrefetch?.url).toBe(`https://ecoku.example/api/comment/list?siteId=blog&key=%2Fposts%2Flinked%2F&${expected}&pageSize=10`)
+      // The loader reads the hash; it never rewrites it.
+      expect(window.location.hash).toBe(hash)
+    } finally {
+      window.location.hash = ''
+    }
   })
 
   it('initializes every declared comment mount without embedding credentials', async () => {

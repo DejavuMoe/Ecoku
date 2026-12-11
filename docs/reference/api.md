@@ -80,6 +80,9 @@ GET /api/comment/list?siteId=blog&key=/posts/hello-world/&page=1&pageSize=10&sor
 | `page` | 否 | 根评论页码，默认 `1`。 |
 | `pageSize` | 否 | 每页根评论数，1～100，默认 `10`。 |
 | `sort` | 否 | `newest` 或 `oldest`，默认使用站点设置。 |
+| `around` | 否 | 评论 ID。返回这条评论所在讨论串的那一页，用来代替 `page`。 |
+
+传入 `around` 时，服务端找到这条评论所属的根评论，按 `sort` 和 `pageSize` 算出它所在的页，返回该页并把页码写在 `page` 中。评论不存在或不属于该站点和页面时返回第 1 页，响应里不会有这条评论。`around` 无效，或与 `page`、`parentId`、`afterId` 同时使用时返回 `400`。
 
 返回当前页的根评论，**以及它们的全部回复**：
 
@@ -146,6 +149,7 @@ GET /api/comment/list?siteId=blog&key=/posts/hello-world/&page=1&pageSize=10&sor
 | --- | --- |
 | `total` | 根评论总数，用于分页。 |
 | `commentTotal` | 从根评论可达的全部评论数（含回复与墓碑）。 |
+| `page` | 本次返回的页码。使用 `around` 时为该评论所在的页。 |
 | `pageCount` | 总页数。 |
 | `timeZone` | 服务端的显示时区（IANA 名称）。 |
 | `formConfig` | 该站点的评论表单设置，见下表。 |

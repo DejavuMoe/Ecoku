@@ -15,7 +15,7 @@ export async function mountChallenge(
   locale: EcokuLocale = 'zh-CN',
 ): Promise<ChallengeWidget | null> {
   if (config.provider === 'turnstile' && config.sitekey) {
-    return TurnstileWidget.mount(container, config.sitekey, theme)
+    return TurnstileWidget.mount(container, config.sitekey, theme, locale)
   }
   if (config.provider === 'cap' && config.sitekey && config.instanceUrl) {
     return CapWidget.mount(container, config, theme, locale)

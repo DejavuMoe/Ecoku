@@ -29,6 +29,8 @@ const comments = new Ecoku({
 await comments.init()
 ```
 
+評論連結 `#ecoku-comment-{id}` 的處理與 HTML 接入相同，見 [評論連結](./html#comment-links)。
+
 ### 設定項
 
 | 設定項 | 型別 | 必填 | 預設值 | 說明 |

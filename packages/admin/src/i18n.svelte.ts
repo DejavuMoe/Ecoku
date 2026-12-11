@@ -90,7 +90,7 @@ for (const [source, values] of Object.entries({
   '保存修改': ['儲存修改', 'Save changes'],
   '密码为空': ['密碼為空', 'Password is empty'], '用户名或密码错误。': ['使用者名稱或密碼錯誤。', 'Incorrect username or password.'], '无法连接到 Ecoku，请检查网络后重试。': ['無法連線到 Ecoku，請檢查網路後重試。', 'Could not connect to Ecoku. Check the network and try again.'],
   '当前会话无权执行这项操作。': ['目前工作階段無權執行此操作。', 'This session is not allowed to perform this action.'], '评论或站点不存在，数据可能已经变化。': ['評論或站點不存在，資料可能已經變更。', 'The comment or site does not exist; the data may have changed.'], '数据已经被其他请求修改，请刷新后重试。': ['資料已被其他請求修改，請重新整理後重試。', 'The data was changed by another request. Refresh and try again.'], '请求内容超过服务端限制。': ['請求內容超過伺服器限制。', 'The request exceeds the server limit.'], '请求未能完成，请稍后重试。': ['請求未能完成，請稍後重試。', 'The request could not be completed. Try again later.'],
-  '评论已替换为墓碑。': ['評論已替換為墓碑。', 'Comment replaced with a tombstone.'], '墓碑已彻底删除。': ['墓碑已徹底刪除。', 'Tombstone permanently deleted.'], '评论列表已刷新。': ['評論列表已重新整理。', 'Comments refreshed.'], '电子邮件通知已保存。': ['電子郵件通知已儲存。', 'Email notifications saved.'], 'Telegram 通知已保存。': ['Telegram 通知已儲存。', 'Telegram notifications saved.'], '验证失败，请重试。': ['驗證失敗，請重試。', 'Verification failed. Try again.'], '请完成验证后再登录。': ['請完成驗證後再登入。', 'Complete the verification before signing in.'],
+  '评论已替换为墓碑。': ['評論已替換為墓碑。', 'Comment replaced with a tombstone.'], '墓碑已彻底删除。': ['墓碑已徹底刪除。', 'Tombstone permanently deleted.'], '评论列表已刷新。': ['評論列表已重新整理。', 'Comments refreshed.'], '邮件设置已保存。': ['郵件設定已儲存。', 'Email settings saved.'], 'Telegram 设置已保存。': ['Telegram 設定已儲存。', 'Telegram settings saved.'], '验证失败，请重试。': ['驗證失敗，請重試。', 'Verification failed. Try again.'], '请完成验证后再登录。': ['請完成驗證後再登入。', 'Complete the verification before signing in.'],
 } as const)) {
   textCatalog['zh-Hant'][source] = values[0]
   textCatalog.en[source] = values[1]
@@ -140,6 +140,27 @@ for (const [source, values] of Object.entries({
 } as const)) {
   textCatalog['zh-Hant'][source] = values[0]
   textCatalog.en[source] = values[1]
+}
+
+// Busy states, settings that are read before they are shown, save conflicts and the session warning.
+for (const [source, values] of Object.entries({
+  '验证中…': ['驗證中…', 'Verifying…'], '正在读取设置…': ['正在讀取設定…', 'Loading settings…'],
+  '设置没有读取出来': ['設定沒有讀取出來', 'The settings could not be loaded'], '重新读取': ['重新讀取', 'Load again'],
+  '正在读取…': ['正在讀取…', 'Loading…'], '正在发送…': ['正在傳送…', 'Sending…'], '正在删除…': ['正在刪除…', 'Deleting…'],
+  '邮件与 Telegram 设置已保存。': ['郵件與 Telegram 設定已儲存。', 'Email and Telegram settings saved.'],
+  '设置已在别处被修改。': ['設定已在別處被修改。', 'These settings were changed elsewhere.'],
+  '载入最新版本': ['載入最新版本', 'Load latest version'], '已载入最新版本。': ['已載入最新版本。', 'Latest version loaded.'],
+  '载入最新版本后，本页的修改不会保存。': ['載入最新版本後，本頁的修改不會儲存。', 'Loading the latest version discards the changes on this page.'],
+  '现在保存': ['現在儲存', 'Save now'], '展开全文': ['展開全文', 'Show all'], '收起': ['收合', 'Show less'],
+  '按文章标题、页面 key 或 #编号搜索': ['按文章標題、頁面 key 或 #編號搜尋', 'Search by post title, page key or #ID'],
+} as const)) {
+  textCatalog['zh-Hant'][source] = values[0]
+  textCatalog.en[source] = values[1]
+}
+
+const saveAreas: Record<string, [string, string]> = {
+  站点设置: ['站點設定', 'Site settings'], 邮件设置: ['郵件設定', 'Email settings'],
+  'Telegram 设置': ['Telegram 設定', 'Telegram settings'], 验证设置: ['驗證設定', 'Verification settings'],
 }
 
 // Item list labels and announcements carry a position or a count; the label itself is translated too.
@@ -197,6 +218,21 @@ export function translateAdminText(source: string): string {
   if (match) return adminLocale.value === 'en' ? `Replace the temporary password to enter the admin console. You may keep the username ${match[1]}.` : adminLocale.value === 'zh-Hant' ? `更換臨時密碼後，即可進入管理後台。使用者名稱可以保留為 ${match[1]}。` : source
   match = source.match(/^请输入用户名，或保留 (.+)。$/)
   if (match) return adminLocale.value === 'en' ? `Enter a username, or keep ${match[1]}.` : adminLocale.value === 'zh-Hant' ? `請輸入使用者名稱，或保留 ${match[1]}。` : source
+  // A failed save names the settings; the reason is translated when it is the console's own text.
+  match = source.match(/^(站点设置|邮件设置|Telegram 设置|验证设置)保存失败：(.+)$/)
+  if (match) {
+    const [hant, en] = saveAreas[match[1]!]!
+    const reason = translateAdminText(match[2]!)
+    return adminLocale.value === 'en' ? `${en} could not be saved: ${reason}` : adminLocale.value === 'zh-Hant' ? `${hant}儲存失敗：${reason}` : source
+  }
+  match = source.match(/^登录将在 (\d+) 分钟后过期。有未保存的修改时请先保存。$/)
+  if (match) return adminLocale.value === 'en' ? `Your session expires in ${match[1]} minute${match[1] === '1' ? '' : 's'}. Save any unsaved changes first.` : adminLocale.value === 'zh-Hant' ? `登入將在 ${match[1]} 分鐘後過期。有尚未儲存的修改時請先儲存。` : source
+  match = source.match(/^(已删除|已发布)中有 (\d+) 条匹配$/)
+  if (match) {
+    const deleted = match[1] === '已删除'
+    if (adminLocale.value === 'en') return `${match[2]} match${match[2] === '1' ? '' : 'es'} in ${deleted ? 'deleted' : 'published'}`
+    return adminLocale.value === 'zh-Hant' ? `${deleted ? '已刪除' : '已發布'}中有 ${match[2]} 則符合` : source
+  }
   return source
 }
 

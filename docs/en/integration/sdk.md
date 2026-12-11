@@ -29,6 +29,8 @@ const comments = new Ecoku({
 await comments.init()
 ```
 
+Links to `#ecoku-comment-{id}` work as with the HTML embed; see [Links to comments](./html#comment-links).
+
 ### Options
 
 | Option | Type | Required | Default | Description |

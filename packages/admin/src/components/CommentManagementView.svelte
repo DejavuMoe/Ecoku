@@ -1,11 +1,13 @@
 <script lang="ts">
   import { tick, onMount, onDestroy, untrack } from 'svelte'
+  import { SvelteSet } from 'svelte/reactivity'
 
   import { useAdminStore } from '../stores/admin.svelte'
   import { formatDate, previousDayKey, safeWebsite } from '../ui'
   import { adminTimeZone } from '../timezone.svelte'
   import { smojiPlainText } from '../smoji'
   import { COMMENT_SEARCH_MAX, commentSearchTerms } from '../search'
+  import { menuMove } from '../menu'
   import type { CommentReview, CommentStatus } from '../types'
   import AdminIcon from './AdminIcon.svelte'
   import HitText from './HitText.svelte'
@@ -14,11 +16,17 @@
   import { adminLocale, commentCountNoun, translateAdminText } from '../i18n.svelte'
 
   const store = useAdminStore()
+  const statuses: CommentStatus[] = ['published', 'deleted']
+  const sortOrders = ['newest', 'oldest'] as const
 
   let feed = $state<HTMLElement | null>(null)
+  let heading = $state<HTMLElement | null>(null)
   let sortPicker = $state<HTMLElement | null>(null)
   let sortTrigger = $state<HTMLButtonElement | null>(null)
+  let sortMenu = $state<HTMLElement | null>(null)
   let sortOpen = $state(false)
+  let sortActive = $state(0)
+  let pressInSortMenu = false
   let confirmation = $state<{ id: number; kind: 'tombstone' | 'permanent' } | null>(null)
   let actionErrorId = $state<number | null>(null)
   let flashId = $state<number | null>(null)
@@ -28,6 +36,24 @@
   let searchDraft = $state('')
   let searchAnnouncement = $state('')
   let searchTimer: ReturnType<typeof setTimeout> | undefined
+  // Day names (今天, 昨天) are worked out again when the tab comes back into view.
+  let clock = $state(Date.now())
+  // A load that takes longer than a moment shows it: the refresh icon turns, and with no list yet the
+  // skeleton appears. A quick answer shows neither.
+  let slow = $state(false)
+  let loading = $derived(store.queueBusy || store.sitesLoading)
+  let pending = $derived(store.queueBusy && store.listShown)
+  let busy = $derived(store.queueBusy || store.actionBusy)
+  // Long bodies are cut at about twelve lines with 「展开全文」.
+  const expanded = new SvelteSet<number>()
+  const fits = new SvelteSet<number>()
+  const LONG_CHARS = 240
+  const LONG_LINES = 10
+  const isLong = (comment: CommentReview) =>
+    comment.content.length > LONG_CHARS || comment.content.split('\n').length > LONG_LINES
+  // While searching every body is shown whole, so a find is never hidden below the cut.
+  const clamped = (comment: CommentReview) =>
+    !comment.deleted && !store.resultQuery && isLong(comment) && !fits.has(comment.id)
   // Finds are marked for the search the shown page answers; the quoted parent is context, not a find.
   let found = $derived(commentSearchTerms(store.resultQuery))
   let rows = $derived.by(() =>
@@ -39,7 +65,7 @@
     const result: { key: string; name: string; sub: string; comments: CommentReview[] }[] = []
     const locale = adminLocale.value
     const timeZone = adminTimeZone.value
-    const today = formatDate(new Date().toISOString(), timeZone).slice(0, 10)
+    const today = formatDate(new Date(clock).toISOString(), timeZone).slice(0, 10)
     const yesterday = previousDayKey(today)
     for (const comment of rows) {
       const key = formatDate(comment.createdAt, timeZone).slice(0, 10)
@@ -77,6 +103,7 @@
         ).replace(/\s+/g, ' ')
       : ''
   const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+  const motion = (): ScrollBehavior => (reducedMotion() ? 'auto' : 'smooth')
   function sourceURL(comment: CommentReview): string {
     if (!store.selectedSite) return ''
     try {
@@ -96,8 +123,14 @@
     if (store.selectedComment?.id !== comment.id) store.selectComment(comment.id)
     if (focus) {
       entry(comment.id)?.focus({ preventScroll: true })
-      entry(comment.id)?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' })
+      entry(comment.id)?.scrollIntoView?.({ block: 'nearest', behavior: motion() })
     }
+  }
+  // A click on a comment makes it the current one; links, buttons and selecting text are left alone.
+  function entryClick(comment: CommentReview, event: MouseEvent) {
+    if ((event.target as Element | null)?.closest?.('a, button')) return
+    if (window.getSelection?.()?.toString()) return
+    select(comment)
   }
   async function jump(id: number) {
     const comment = rows.find((c) => c.id === id)
@@ -130,7 +163,7 @@
     entry(id)?.focus({ preventScroll: true })
   }
   async function openConfirm(comment: CommentReview) {
-    if (store.actionBusy || store.queueBusy || (comment.deleted && comment.hasChildren)) return
+    if (busy || (comment.deleted && comment.hasChildren)) return
     select(comment)
     actionErrorId = null
     store.actionMessage = ''
@@ -141,12 +174,13 @@
   async function closeConfirm() {
     const id = confirmation?.id
     confirmation = null
+    actionErrorId = null
     await tick()
     if (id) entry(id)?.querySelector<HTMLButtonElement>('.is-danger')?.focus()
   }
-  // Escape backs out of a confirmation; focus is always on one of its two buttons.
-  function confirmKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || store.actionBusy) return
+  // Escape anywhere inside a comment backs out of its confirmation (not while the request runs).
+  function entryKeydown(comment: CommentReview, event: KeyboardEvent) {
+    if (event.key !== 'Escape' || confirmation?.id !== comment.id || store.actionBusy) return
     event.preventDefault()
     void closeConfirm()
   }
@@ -162,39 +196,105 @@
       confirmation = null
       actionErrorId = null
       if (nextId) focusEntry(nextId)
+      return
     }
+    if (!store.authenticated) return
+    const current = rows.find((c) => c.id === target.id)
+    await tick()
+    if (!current) {
+      // The comment is gone: the page was read again and the message was shown.
+      confirmation = null
+      actionErrorId = null
+      heading?.focus()
+      return
+    }
+    if (target.kind === 'permanent' && current.hasChildren) {
+      // It gained replies; it cannot be removed any more.
+      confirmation = null
+      await tick()
+      entry(target.id)?.focus()
+      return
+    }
+    // The confirmation stays open with the reason; its button is ready to try again.
+    confirmation = target
+    await tick()
+    entry(target.id)?.querySelector<HTMLButtonElement>('.entry-confirm .button-danger')?.focus()
   }
-  async function chooseStatus(next: CommentStatus) {
+  async function chooseStatus(next: CommentStatus, focusTab = false) {
+    if (next === store.status || store.queueBusy) return
     confirmation = null
     actionErrorId = null
-    await store.selectStatus(next)
+    const loaded = store.selectStatus(next)
+    if (focusTab) {
+      await tick()
+      document.getElementById(`tab-${next}`)?.focus()
+    }
+    await loaded
+  }
+  // Status tabs follow the tabs pattern: one tab stop; Left/Right (wrapping), Home and End move and select.
+  // While the list is loading the keys do nothing, so focus stays put.
+  function tabKeydown(event: KeyboardEvent) {
+    const index = statuses.indexOf(store.status)
+    const moves: Record<string, number> = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: statuses.length - 1 }
+    if (!(event.key in moves)) return
+    event.preventDefault()
+    if (busy) return
+    const next = statuses[(moves[event.key]! + statuses.length) % statuses.length]!
+    document.getElementById(`tab-${next}`)?.focus()
+    void chooseStatus(next)
   }
   async function chooseSort(next: 'newest' | 'oldest') {
     sortOpen = false
     sortTrigger?.focus()
-    if (next !== store.sort) await store.toggleSort()
+    if (next !== store.sort) await store.setSort(next)
   }
-  async function toggleSortMenu() {
-    sortOpen = !sortOpen
+  async function openSortMenu() {
+    sortOpen = true
+    sortActive = Math.max(0, sortOrders.indexOf(store.sort))
+    await tick()
+    sortMenu?.querySelectorAll<HTMLButtonElement>('[role="option"]')[sortActive]?.focus()
+  }
+  function toggleSortMenu() {
+    if (busy) return
     if (sortOpen) {
-      await tick()
-      sortPicker?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
-    }
+      sortOpen = false
+      sortTrigger?.focus()
+    } else void openSortMenu()
   }
   function sortKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && sortOpen) {
       event.preventDefault()
       sortOpen = false
       sortTrigger?.focus()
       return
     }
-    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    if (event.target === sortTrigger) {
+      if (!sortOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !busy) {
+        event.preventDefault()
+        void openSortMenu()
+      }
+      return
+    }
+    const options = [...(sortMenu?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
+    const index = options.indexOf((event.target as HTMLElement).closest?.('[role="option"]') as HTMLButtonElement)
+    if (!sortOpen || index < 0) return
+    const next = menuMove(event.key, index, options.length)
+    if (next === null) return
     event.preventDefault()
-    const options = [...(sortPicker?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
-    const current = options.indexOf(document.activeElement as HTMLButtonElement)
-    options[
-      event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (current + 1) % options.length
-    ]?.focus()
+    sortActive = next
+    options[next]?.focus()
+  }
+  // Focus leaving the open menu closes it.
+  function sortFocusout() {
+    setTimeout(() => {
+      if (pressInSortMenu || !sortOpen || sortMenu?.contains(document.activeElement)) return
+      sortOpen = false
+    }, 0)
+  }
+  function release() {
+    setTimeout(() => {
+      pressInSortMenu = false
+    }, 0)
   }
   // Typing searches after a short pause and Enter searches at once; an input method finishes
   // its word first. The current page stays, dimmed, until the results arrive.
@@ -232,6 +332,67 @@
   function outside(event: PointerEvent) {
     if (!sortPicker?.contains(event.target as Node)) sortOpen = false
   }
+  // Long bodies are measured once shown: a body that fits within the cut needs no 「展开全文」.
+  function measureClamps() {
+    if (!feed) return
+    for (const copy of feed.querySelectorAll<HTMLElement>('.entry-copy[data-clamp]')) {
+      const id = Number(copy.dataset.clamp)
+      if (expanded.has(id) || !copy.classList.contains('is-clamped')) continue
+      if (copy.clientHeight > 0 && copy.scrollHeight <= copy.clientHeight + 2) fits.add(id)
+    }
+  }
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined
+  function resized() {
+    clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(() => {
+      fits.clear()
+      void tick().then(measureClamps)
+    }, 150)
+  }
+  $effect(() => {
+    rows
+    store.resultQuery
+    untrack(() => {
+      void tick().then(() => requestAnimationFrame(measureClamps))
+    })
+  })
+  async function toggleCopy(id: number, button: HTMLElement) {
+    const open = !expanded.has(id)
+    if (open) expanded.add(id)
+    else expanded.delete(id)
+    // Folding a long body back up keeps the button where the reader can see it.
+    if (!open) {
+      await tick()
+      button.scrollIntoView?.({ block: 'nearest', behavior: motion() })
+    }
+  }
+  // A page change brings the start of the list back under the masthead when it has scrolled away. If the
+  // pager that held focus scrolls out of view, reading continues from the heading.
+  let listScroll = untrack(() => store.listScroll)
+  $effect(() => {
+    const serial = store.listScroll
+    if (serial === listScroll) return
+    listScroll = serial
+    untrack(() => void scrollToList())
+  })
+  async function scrollToList() {
+    await tick()
+    if (!feed) return
+    const masthead = document.querySelector('.masthead')?.getBoundingClientRect().height ?? 0
+    if (feed.getBoundingClientRect().top >= masthead) return
+    feed.scrollIntoView({ block: 'start', behavior: motion() })
+    if (document.activeElement?.classList.contains('pager-button')) heading?.focus({ preventScroll: true })
+  }
+  $effect(() => {
+    if (!loading) {
+      slow = false
+      return
+    }
+    const timer = setTimeout(() => {
+      slow = true
+    }, 300)
+    return () => clearTimeout(timer)
+  })
   $effect.pre(() => {
     store.selectedSiteId
     store.status
@@ -244,9 +405,9 @@
   })
 
   $effect.pre(() => {
-    const busy = store.queueBusy
+    const queueBusy = store.queueBusy
     untrack(() => {
-      if (busy && !store.actionBusy) {
+      if (queueBusy && !store.actionBusy) {
         confirmation = null
         actionErrorId = null
       }
@@ -258,6 +419,7 @@
     untrack(() => {
       clearTimeout(searchTimer)
       searchDraft = store.query
+      expanded.clear()
     })
   })
   // Never rewrite what is being typed.
@@ -267,13 +429,43 @@
       if (document.activeElement !== searchInput) searchDraft = query
     })
   })
+  // Coming back to the tab: day names are worked out again.
+  function visibilityChanged() {
+    if (document.visibilityState === 'visible') clock = Date.now()
+  }
+  // After a load error, the connection coming back retries once by itself.
+  let onlineRetried = false
+  $effect(() => {
+    if (store.listShown) onlineRetried = false
+  })
+  function online() {
+    if (onlineRetried || loading) return
+    if (store.siteMessage) {
+      onlineRetried = true
+      void store.loadSites(true)
+    } else if (store.queueMessage) {
+      onlineRetried = true
+      void store.loadComments()
+    }
+  }
   onMount(() => {
     document.addEventListener('pointerdown', outside)
+    document.addEventListener('pointerup', release)
+    document.addEventListener('pointercancel', release)
+    document.addEventListener('visibilitychange', visibilityChanged)
+    window.addEventListener('online', online)
+    window.addEventListener('resize', resized)
   })
   onDestroy(() => {
     document.removeEventListener('pointerdown', outside)
+    document.removeEventListener('pointerup', release)
+    document.removeEventListener('pointercancel', release)
+    document.removeEventListener('visibilitychange', visibilityChanged)
+    window.removeEventListener('online', online)
+    window.removeEventListener('resize', resized)
     if (flashTimer !== undefined) clearTimeout(flashTimer)
     clearTimeout(searchTimer)
+    clearTimeout(resizeTimer)
   })
 </script>
 
@@ -282,27 +474,37 @@
     <div class="in-margin head-margin"><SitePicker onselect={store.selectSite} /></div>
     <div class="in-main head-main">
       <div class="title-row">
-        <h1 id="comments-title" tabindex="-1" class="page-title">
+        <h1 bind:this={heading} id="comments-title" tabindex="-1" class="page-title">
           <span class="visually-hidden">评论管理：</span><span class="num">{store.total}</span>
           <span>{commentCountNoun(store.total, store.status === 'deleted', Boolean(store.resultQuery))}</span>
         </h1>
         {#if store.selectedSite}<div class="head-tools">
-            <div bind:this={sortPicker} class="menu-anchor">
+            <div
+              bind:this={sortPicker}
+              onkeydown={sortKeydown}
+              onfocusout={sortFocusout}
+              onpointerdown={(event) => {
+                if (sortMenu?.contains(event.target as Node)) pressInSortMenu = true
+              }}
+              role="presentation"
+              class="menu-anchor"
+            >
               <button
                 bind:this={sortTrigger}
                 type="button"
                 aria-haspopup="listbox"
                 aria-expanded={sortOpen}
                 aria-label={`评论排序：${store.sort === 'newest' ? '最新在前' : '最早在前'}`}
-                disabled={store.queueBusy || store.actionBusy}
+                aria-disabled={busy ? 'true' : undefined}
                 onclick={toggleSortMenu}
                 class="quiet-trigger"
                 >{store.sort === 'newest' ? '最新在前' : '最早在前'}<AdminIcon name="chevron" class="chevron" /></button
-              >{#if sortOpen}<div role="listbox" tabindex="-1" aria-label="评论排序" onkeydown={sortKeydown} class="menu menu-end">
-                  {#each ['newest', 'oldest'] as const as order (order)}<button
+              >{#if sortOpen}<div bind:this={sortMenu} role="listbox" tabindex="-1" aria-label="评论排序" class="menu menu-end">
+                  {#each sortOrders as order, index (order)}<button
                       type="button"
                       role="option"
                       aria-selected={store.sort === order}
+                      tabindex={index === sortActive ? 0 : -1}
                       onclick={() => {
                         chooseSort(order)
                       }}
@@ -314,35 +516,41 @@
               type="button"
               aria-label="刷新评论"
               title="刷新评论"
-              disabled={store.queueBusy || store.actionBusy}
+              aria-disabled={busy ? 'true' : undefined}
               onclick={() => {
-                store.loadComments(true)
+                if (!busy) store.loadComments(true)
               }}
-              class={['icon-button', { 'is-spinning': store.queueBusy && !store.queueQuiet }]}
+              class={['icon-button', { 'is-spinning': store.queueBusy && slow }]}
               ><AdminIcon name="refresh" /></button
             >
           </div>{/if}
       </div>
       {#if store.selectedSite}<div class="filter-row">
-          <div role="tablist" aria-label="评论状态" class="tabs">
+          <div role="tablist" aria-label="评论状态" onkeydown={tabKeydown} tabindex="-1" class="tabs">
           <button
+            id="tab-published"
             type="button"
             role="tab"
             aria-selected={store.status === 'published'}
-            disabled={store.queueBusy || store.actionBusy}
+            aria-controls="comment-feed"
+            tabindex={store.status === 'published' ? 0 : -1}
+            aria-disabled={busy ? 'true' : undefined}
             onclick={() => {
-              chooseStatus('published')
+              if (!busy) chooseStatus('published')
             }}
             class="tab"
             ><span data-label={translateAdminText('已发布')} class="tab-label">已发布</span>
             <span class="count">{store.counts.published}</span></button
           ><span aria-hidden="true" class="tab-sep"></span><button
+            id="tab-deleted"
             type="button"
             role="tab"
             aria-selected={store.status === 'deleted'}
-            disabled={store.queueBusy || store.actionBusy}
+            aria-controls="comment-feed"
+            tabindex={store.status === 'deleted' ? 0 : -1}
+            aria-disabled={busy ? 'true' : undefined}
             onclick={() => {
-              chooseStatus('deleted')
+              if (!busy) chooseStatus('deleted')
             }}
             class="tab"
             ><span data-label={translateAdminText('已删除')} class="tab-label">已删除</span>
@@ -368,7 +576,7 @@
               spellcheck="false"
               enterkeyhint="search"
               aria-label="搜索评论"
-              placeholder="搜索昵称、邮箱、正文或页面"
+              placeholder={store.status === 'deleted' ? '按文章标题、页面 key 或 #编号搜索' : '搜索昵称、邮箱、正文或页面'}
               oninput={searchInputChanged}
               oncompositionend={scheduleSearch}
               onkeydown={searchKeydown}
@@ -387,8 +595,11 @@
   <p aria-live="polite" class="visually-hidden">{searchAnnouncement}</p>
   <div
     bind:this={feed}
-    aria-busy={store.queueBusy || store.siteBusy}
-    class={['feed', { 'is-pending': store.queueBusy && store.queueDim }]}
+    id="comment-feed"
+    role={store.selectedSite ? 'tabpanel' : undefined}
+    aria-labelledby={store.selectedSite ? `tab-${store.status}` : undefined}
+    aria-busy={loading}
+    class={['feed', { 'is-pending': pending }]}
   >
     {#if store.siteMessage || store.queueMessage}<div class="layout feed-state">
         <section role="alert" class="in-main service-error">
@@ -396,28 +607,30 @@
           <p>{store.siteMessage || store.queueMessage}</p>
           <button
             type="button"
-            disabled={store.queueBusy || store.siteBusy}
+            aria-disabled={loading ? 'true' : undefined}
             onclick={() => {
-              store.siteMessage ? store.loadSites(true) : store.loadComments()
+              if (loading) return
+              if (store.siteMessage) store.loadSites(true)
+              else store.loadComments()
             }}
             class="button">重试</button
           >
         </section>
-      </div>{:else if (store.queueBusy && !store.queueQuiet) || store.siteBusy}<div class="layout day">
-        <div class="in-main">
-          {#each Array.from({ length: 5 }, (_, i) => i + 1) as index (index)}<div
-              aria-hidden="true"
-              class="skeleton-entry"
-            >
-              <span></span><span></span><span></span>
-            </div>{/each}<span class="visually-hidden">正在加载评论…</span>
-        </div>
-      </div>{:else if !store.selectedSite}<div class="layout feed-state">
+      </div>{:else if loading && !store.listShown}{#if slow}<div class="layout day">
+          <div class="in-main">
+            {#each Array.from({ length: 5 }, (_, i) => i + 1) as index (index)}<div
+                aria-hidden="true"
+                class="skeleton-entry"
+              >
+                <span></span><span></span><span></span>
+              </div>{/each}<span class="visually-hidden">正在加载评论…</span>
+          </div>
+        </div>{/if}{:else if !store.selectedSite}<div class="layout feed-state">
         <p class="in-main feed-empty">
           当前实例还没有站点。<button
             type="button"
             onclick={() => {
-              store.switchView('sites')
+              store.requestCreateSite()
             }}
             class="quiet-link">新增站点</button
           >
@@ -432,13 +645,16 @@
             <p class="day-count">{group.comments.length} 条</p>
           </header>
           <div class="in-main day-entries">
-            {#each group.comments as comment (comment.id)}<article
+            {#each group.comments as comment (comment.id)}<!-- A press selects the comment; Escape inside it backs out of its confirmation. Its own buttons and links stay the keyboard way in. --><!-- svelte-ignore a11y_no_noninteractive_element_interactions --><article
                 id={`c-${comment.id}`}
                 tabindex="-1"
                 aria-current={store.selectedComment?.id === comment.id ? 'true' : undefined}
                 aria-label={`#${comment.id} ${comment.deleted ? '已删除' : comment.username}`}
-                onpointerdown={() => {
-                  select(comment)
+                onclick={(event) => {
+                  entryClick(comment, event)
+                }}
+                onkeydown={(event) => {
+                  entryKeydown(comment, event)
                 }}
                 class={[
                   'entry',
@@ -489,7 +705,11 @@
                     <span class="quote-ref"><span class="visually-hidden">父评论 </span>回复 #{comment.parent}</span
                     >{#if !comment.deleted}<span class="quote-text">不在当前页</span>{/if}
                   </p>{/if}
-                <p class="entry-copy">
+                <p
+                  id={`copy-${comment.id}`}
+                  data-clamp={clamped(comment) ? comment.id : undefined}
+                  class={['entry-copy', { 'is-clamped': clamped(comment) && !expanded.has(comment.id) }]}
+                >
                   {#if comment.deleted}该评论已删除{:else}<SmojiContent
                       content={comment.content}
                       enabled={store.selectedSite?.smojiEnabled === true}
@@ -498,6 +718,15 @@
                       words={found.words}
                     />{/if}
                 </p>
+                {#if clamped(comment)}<button
+                    type="button"
+                    aria-expanded={expanded.has(comment.id)}
+                    aria-controls={`copy-${comment.id}`}
+                    onclick={(event) => {
+                      toggleCopy(comment.id, event.currentTarget)
+                    }}
+                    class="quiet-link entry-more">{expanded.has(comment.id) ? '收起' : '展开全文'}</button
+                  >{/if}
                 <footer class="entry-foot">
                   <span
                     title={`${comment.pageTitle ? `${comment.pageTitle} · ` : ''}${comment.mark}`}
@@ -522,7 +751,7 @@
                         class="quiet-link">查看原评论</a
                       >{/if}{#if !comment.deleted || !comment.hasChildren}<button
                         type="button"
-                        disabled={store.actionBusy || store.queueBusy}
+                        aria-disabled={busy ? 'true' : undefined}
                         onclick={() => {
                           openConfirm(comment)
                         }}
@@ -532,15 +761,25 @@
                       >{:else}<span class="entry-hint">仍有回复，不能彻底删除</span>{/if}</span
                   >
                 </footer>
-                {#if actionErrorId === comment.id && store.actionMessage}<p role="alert" class="notice notice-error">
+                {#if actionErrorId === comment.id && store.actionMessage && confirmation?.id !== comment.id}<p
+                    role="alert"
+                    class="notice notice-error"
+                  >
                     {store.actionMessage}
                   </p>{/if}{#if confirmation?.id === comment.id}<div
                     id={`confirm-${comment.id}`}
                     role="alertdialog"
                     aria-labelledby={`confirm-${comment.id}-title`}
                     aria-describedby={`confirm-${comment.id}-copy`}
+                    aria-busy={store.actionBusy}
                     class="entry-confirm"
                   >
+                    {#if actionErrorId === comment.id && store.actionMessage && !store.actionBusy}<p
+                        role="alert"
+                        class="notice notice-error confirm-error"
+                      >
+                        {store.actionMessage}
+                      </p>{/if}
                     <div class="confirm-copy">
                       <p id={`confirm-${comment.id}-title`} class="confirm-title">
                         {confirmation.kind === 'tombstone' ? '墓碑删除这条评论？' : '彻底删除这条墓碑？'}
@@ -554,18 +793,18 @@
                     <div class="confirm-actions">
                       <button
                         type="button"
-                        disabled={store.actionBusy}
-                        onclick={closeConfirm}
-                        onkeydown={confirmKeydown}
+                        aria-disabled={store.actionBusy ? 'true' : undefined}
+                        onclick={() => {
+                          if (!store.actionBusy) void closeConfirm()
+                        }}
                         class="button button-quiet">取消</button
                       ><button
                         type="button"
-                        disabled={store.actionBusy}
+                        aria-disabled={store.actionBusy ? 'true' : undefined}
                         onclick={confirmAction}
-                        onkeydown={confirmKeydown}
                         class="button button-danger"
                         >{store.actionBusy
-                          ? '处理中…'
+                          ? '正在删除…'
                           : confirmation.kind === 'tombstone'
                             ? '墓碑删除'
                             : '彻底删除'}</button
@@ -580,7 +819,18 @@
           {#if store.status === 'deleted'}<p class="feed-hint">
               已删除的评论只保留文章标题、页面 key 和编号，只能按这几项搜索。
             </p>{/if}
-          <button type="button" onclick={clearSearch} class="quiet-link">清除搜索</button>
+          <!-- Zero here but matches under the other status: one press goes there and keeps the search. -->
+          <div class="search-empty-actions">
+            {#each statuses.filter((other) => other !== store.status && store.counts[other] > 0) as other (other)}<button
+                type="button"
+                onclick={() => {
+                  if (!busy) chooseStatus(other, true)
+                }}
+                aria-disabled={busy ? 'true' : undefined}
+                class="button button-small"
+                >{`${other === 'deleted' ? '已删除' : '已发布'}中有 ${store.counts[other]} 条匹配`}</button
+              >{/each}<button type="button" onclick={clearSearch} class="quiet-link">清除搜索</button>
+          </div>
         </div>
       </div>{:else}<div class="layout feed-state">
         <p class="in-main feed-empty">当前没有{store.status === 'published' ? '已发布' : '已删除'}评论</p>
@@ -590,18 +840,18 @@
       <nav aria-label="评论列表分页" class="in-main pager">
         <button
           type="button"
-          disabled={store.page <= 1 || store.queueBusy || store.actionBusy}
+          aria-disabled={store.page <= 1 || busy ? 'true' : undefined}
           onclick={() => {
-            store.selectPage(store.page - 1)
+            if (store.page > 1 && !busy) store.selectPage(store.page - 1)
           }}
           class="pager-button">‹ 上一页</button
         ><span aria-hidden="true" class="pager-sep"></span><span aria-live="polite" class="pager-status"
           >{store.page}/{Math.max(store.pageCount, 1)}</span
         ><span aria-hidden="true" class="pager-sep"></span><button
           type="button"
-          disabled={store.page >= store.pageCount || store.queueBusy || store.actionBusy}
+          aria-disabled={store.page >= store.pageCount || busy ? 'true' : undefined}
           onclick={() => {
-            store.selectPage(store.page + 1)
+            if (store.page < store.pageCount && !busy) store.selectPage(store.page + 1)
           }}
           class="pager-button">下一页 ›</button
         >

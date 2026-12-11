@@ -1,3 +1,5 @@
+import type { EcokuLocale } from './config'
+
 const SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
 
 interface TurnstileAPI {
@@ -9,6 +11,13 @@ interface TurnstileAPI {
 }
 
 type TurnstileHost = Window & { turnstile?: TurnstileAPI }
+
+// Turnstile's own language codes for the comment area's locales.
+const TURNSTILE_LANGUAGE: Record<EcokuLocale, string> = {
+  'zh-CN': 'zh-cn',
+  'zh-Hant': 'zh-tw',
+  en: 'en',
+}
 
 let scriptPromise: Promise<TurnstileAPI> | null = null
 
@@ -61,12 +70,14 @@ export class TurnstileWidget {
     container: HTMLElement,
     sitekey: string,
     theme: 'auto' | 'light' | 'dark' = 'auto',
+    locale: EcokuLocale = 'zh-CN',
   ): Promise<TurnstileWidget> {
     const host = await loadTurnstile()
     const widget = new TurnstileWidget(host)
     widget.id = host.render(container, {
       sitekey,
       theme,
+      language: TURNSTILE_LANGUAGE[locale],
       size: 'flexible',
       appearance: 'interaction-only',
       callback: (token: string) => widget.complete(token),

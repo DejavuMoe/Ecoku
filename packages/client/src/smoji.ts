@@ -132,7 +132,15 @@ export function smojiMarker(item: SmojiItem): string {
   return `![smoji:${item.label}](${item.src.replace(/\(/g, '%28').replace(/\)/g, '%29')})`
 }
 
-export function renderSmojiContent(target: HTMLElement, content: string, enabled: boolean, manifestUrl: string, imageOrigin = ''): void {
+// `altText` names a sticker for assistive technology in the comment area's language.
+export function renderSmojiContent(
+  target: HTMLElement,
+  content: string,
+  enabled: boolean,
+  manifestUrl: string,
+  imageOrigin = '',
+  altText: (label: string) => string = (label) => `[${label}]`,
+): void {
   if (!enabled) {
     target.textContent = content
     return
@@ -150,7 +158,7 @@ export function renderSmojiContent(target: HTMLElement, content: string, enabled
       const image = document.createElement('img')
       image.className = 'ecoku-smoji-inline'
       image.src = source.toString()
-      image.alt = `[表情：${match[1]}]`
+      image.alt = altText(match[1])
       image.loading = 'lazy'
       image.decoding = 'async'
       image.referrerPolicy = 'no-referrer'

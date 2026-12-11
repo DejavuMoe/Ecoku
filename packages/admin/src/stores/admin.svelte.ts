@@ -1,6 +1,7 @@
 import { getContext } from 'svelte'
 import { adminApi, ApiError, cancelAdminRequests } from '../api'
 import { messages } from '../messages'
+import { type AdminRoute, parseRoute, routeHash, writeRoute } from '../route'
 import { normalizeCommentSearch } from '../search'
 import type { CaptchaSettings, CommentReview, CommentStatus, EmailNotificationSettings, MainView, NotificationSettings, SiteSummary, SiteWrite, TelegramNotificationSettings } from '../types'
 
@@ -34,6 +35,14 @@ function testFailureMessage(error: unknown, channel: 'email' | 'telegram'): stri
 }
 
 const emptyCounts = (): Record<CommentStatus, number> => ({ published: 0, deleted: 0 })
+const isAbort = (error: unknown) => error instanceof DOMException && error.name === 'AbortError'
+// The server lists sites by id; the picker keeps that order and never re-sorts them by name.
+const byId = (a: SiteSummary, b: SiteSummary) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+type TestState = 'idle' | 'pending' | 'success' | 'failure'
+/** The open settings form: the session warning's 「现在保存」 and a confirmed discard reach it through these. */
+export interface FormHandlers { save: () => void; discard: () => void }
+export interface NavigationOptions { onCancel?: () => void; copy?: string }
 
 /**
  * Which top-level screen the admin shows. Derived from `sessionReady`, `authenticated`
@@ -61,11 +70,22 @@ export function createAdminStore() {
     view: 'comments' as MainView,
     dirtyView: null as MainView | null,
     discardRequested: false,
+    // The discard dialog's explanation when it differs from the default (loading the latest version).
+    discardCopy: '',
+    // Set once the address has been read after sign-in; from then on the view state is written back to it.
+    routeReady: false,
     sites: [] as SiteSummary[],
     selectedSiteId: '',
     createSiteRequest: 0,
-    siteBusy: false,
+    sitesLoading: false,
+    // The site list has been read at least once in this session.
+    sitesLoaded: false,
+    siteSaving: false,
+    // Why the site list could not be read.
     siteMessage: '',
+    // Why the last site save failed, and whether it met a newer version.
+    siteSaveError: '',
+    siteConflict: false,
     status: 'published' as CommentStatus,
     sort: 'newest' as 'oldest' | 'newest',
     page: 1,
@@ -76,14 +96,13 @@ export function createAdminStore() {
     comments: [] as CommentReview[],
     selectedComment: null as CommentReview | null,
     queueBusy: false,
-    // Keep the page visible while a deletion reloads its contents.
-    queueQuiet: false,
-    // A search keeps the current page on screen, dimmed, until its results arrive.
-    queueDim: false,
+    // A list answer is on screen: later loads keep it, dimmed, until their answer arrives.
+    listShown: false,
+    // Counts page changes whose list has arrived, so the view can bring the list start back into sight.
+    listScroll: 0,
     // The search being asked for, and the one the shown page answers.
     query: '',
     resultQuery: '',
-    detailBusy: false,
     actionBusy: false,
     queueMessage: '',
     actionMessage: '',
@@ -91,41 +110,75 @@ export function createAdminStore() {
     // Identical messages must still be announced again.
     toastSerial: 0,
     notificationSettings: null as NotificationSettings | null,
-    notificationBusy: false,
+    notificationLoading: false,
+    notificationSaving: false,
+    // Why the notification settings could not be read.
     notificationMessage: '',
-    emailTestState: 'idle' as 'idle' | 'success' | 'failure',
+    emailSaveError: '',
+    telegramSaveError: '',
+    notificationConflict: false,
+    emailTestState: 'idle' as TestState,
     emailTestMessage: '',
-    telegramTestState: 'idle' as 'idle' | 'success' | 'failure',
+    telegramTestState: 'idle' as TestState,
     telegramTestMessage: '',
     captchaSettings: null as CaptchaSettings | null,
-    captchaBusy: false,
+    captchaLoading: false,
+    captchaSaving: false,
+    // Why the verification settings could not be read.
     captchaMessage: '',
+    captchaSaveError: '',
+    captchaConflict: false,
     get sessionPhase(): SessionPhase {
       if (!state.sessionReady) return 'restoring'
       if (!state.authenticated) return 'signedOut'
       return state.passwordSetupRequired ? 'setupRequired' : 'active'
     },
     get selectedSite(): SiteSummary | null { return state.sites.find(site => site.id === state.selectedSiteId) ?? null },
+    get siteBusy(): boolean { return state.sitesLoading || state.siteSaving },
+    get emailTesting(): boolean { return state.emailTestState === 'pending' },
+    get telegramTesting(): boolean { return state.telegramTestState === 'pending' },
+    get notificationBusy(): boolean { return state.notificationLoading || state.notificationSaving || state.emailTestState === 'pending' || state.telegramTestState === 'pending' },
+    get captchaBusy(): boolean { return state.captchaLoading || state.captchaSaving },
   })
   let pendingNavigation: (() => void | Promise<unknown>) | null = null
+  let pendingCancel: (() => void) | null = null
+  let formHandlers: FormHandlers | null = null
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let queueController: AbortController | undefined
-  let detailController: AbortController | undefined
   let queueGeneration = 0
-  let detailGeneration = 0
+  let routerAttached = false
+  // A site named by the address before the site list has arrived.
+  let pendingRouteSite: string | null = null
 
   function toast(message: string) { state.toastMessage = message; state.toastSerial += 1 }
+  // Writes the current view state to the address once the router owns it.
+  function commitRoute(mode: 'push' | 'replace') {
+    if (routerAttached && state.routeReady && state.authenticated && !state.passwordSetupRequired) writeRoute(routeHash(state), mode)
+  }
+  function resetTests() {
+    state.emailTestState = 'idle'; state.emailTestMessage = ''; state.telegramTestState = 'idle'; state.telegramTestMessage = ''
+  }
+  function clearSaveErrors() {
+    state.siteSaveError = ''; state.siteConflict = false
+    state.emailSaveError = ''; state.telegramSaveError = ''; state.notificationConflict = false
+    state.captchaSaveError = ''; state.captchaConflict = false
+  }
   function clearSession(reason = '') {
     if (expiryTimer) clearTimeout(expiryTimer)
-    queueController?.abort(); detailController?.abort()
-    ++queueGeneration; ++detailGeneration
-    state.queueBusy = false; state.queueQuiet = false; state.queueDim = false; state.detailBusy = false
+    queueController?.abort()
+    ++queueGeneration
+    state.queueBusy = false; state.listShown = false
     cancelAdminRequests()
-    state.authenticated = false; state.expiresAt = ''; state.serverVersion = ''; state.sites = []; state.selectedSiteId = ''
+    state.authenticated = false; state.expiresAt = ''; state.serverVersion = ''; state.sites = []; state.selectedSiteId = ''; state.sitesLoaded = false
     state.passwordSetupRequired = false; state.setupUsername = ''; state.passwordSetupMessage = ''
     state.comments = []; state.selectedComment = null; state.counts = emptyCounts(); state.query = ''; state.resultQuery = ''
     state.notificationSettings = null; state.captchaSettings = null
-    state.view = 'comments'; state.dirtyView = null; state.discardRequested = false; pendingNavigation = null; state.loginMessage = reason
+    state.sitesLoading = false; state.siteSaving = false; state.notificationLoading = false; state.notificationSaving = false
+    state.captchaLoading = false; state.captchaSaving = false; state.actionBusy = false
+    resetTests(); clearSaveErrors()
+    state.view = 'comments'; state.dirtyView = null; state.discardRequested = false; state.discardCopy = ''; pendingNavigation = null; pendingCancel = null
+    state.routeReady = false; pendingRouteSite = null
+    state.loginMessage = reason
   }
   function armExpiry(value: string) {
     if (expiryTimer) clearTimeout(expiryTimer)
@@ -142,6 +195,14 @@ export function createAdminStore() {
     else if (destination === 'security') state.captchaMessage = message
     else state.notificationMessage = message
   }
+  // A failed save: the session may have ended; otherwise the reason, and whether it met a newer version (409).
+  function saveFailure(error: unknown, versionConflict: boolean): { reason: string; conflict: boolean } | null {
+    if (error instanceof ApiError && error.status === 401) { clearSession(messages.sessionExpired); return null }
+    if (versionConflict) return { reason: messages.settingsConflict, conflict: true }
+    return { reason: failureMessage(error), conflict: false }
+  }
+  const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409
+
   async function login(username: string, password: string, captchaToken = '') {
     if (state.loginBusy) return false
     state.loginBusy = true; state.loginMessage = ''
@@ -149,7 +210,7 @@ export function createAdminStore() {
       const session = await adminApi.login(username, password, captchaToken)
       state.authenticated = true; state.expiresAt = session.expiresAt; state.serverVersion = session.version ?? ''; state.passwordSetupRequired = session.requiresPasswordChange; armExpiry(session.expiresAt)
       state.setupUsername = session.requiresPasswordChange ? session.username ?? username.trim() : ''
-      if (!state.passwordSetupRequired) await loadSites(true)
+      if (!state.passwordSetupRequired) await enterApp()
       return state.authenticated
     } catch (error) { clearSession(failureMessage(error, true)); return false }
     finally { state.loginBusy = false }
@@ -161,10 +222,20 @@ export function createAdminStore() {
       state.authenticated = true; state.expiresAt = session.expiresAt; state.serverVersion = session.version ?? ''; state.passwordSetupRequired = session.requiresPasswordChange; armExpiry(session.expiresAt)
       state.setupUsername = session.requiresPasswordChange ? session.username ?? '' : ''
       state.sessionReady = true
-      if (state.authenticated && !state.passwordSetupRequired) await loadSites(true)
+      if (state.authenticated && !state.passwordSetupRequired) await enterApp()
     } catch (error) {
       clearSession(error instanceof ApiError && error.status === 401 ? '' : messages.loginUnavailable)
     } finally { state.sessionReady = true }
+  }
+  // After sign-in the address decides where to start: a reload or a bookmark comes back to the same view.
+  async function enterApp() {
+    const route = routerAttached ? parseRoute(location.hash) : null
+    pendingRouteSite = route?.site ?? null
+    if (route) applyRouteState(route)
+    await loadSites(false)
+    if (!state.authenticated) return
+    state.routeReady = true
+    await loadView(state.view)
   }
   async function completeInitialSetup(username: string, password: string) {
     if (state.passwordSetupBusy) return false
@@ -173,7 +244,8 @@ export function createAdminStore() {
       const session = await adminApi.initialSetup(username, password)
       state.passwordSetupRequired = false; state.setupUsername = ''; state.expiresAt = session.expiresAt; state.serverVersion = session.version ?? state.serverVersion; armExpiry(session.expiresAt)
       state.view = 'sites'; state.createSiteRequest += 1
-      await loadSites(true)
+      await loadSites(false)
+      if (state.authenticated) state.routeReady = true
       return true
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) clearSession(messages.sessionExpired)
@@ -182,6 +254,11 @@ export function createAdminStore() {
     } finally { state.passwordSetupBusy = false }
   }
   function consumeCreateSiteRequest() { state.createSiteRequest = 0 }
+  // The comment list's empty state opens site creation directly.
+  async function requestCreateSite() {
+    state.createSiteRequest += 1
+    if (state.view !== 'sites') await switchView('sites')
+  }
   async function logout() {
     if (state.logoutBusy) return false
     state.logoutBusy = true; state.logoutMessage = ''
@@ -191,96 +268,182 @@ export function createAdminStore() {
       state.logoutMessage = messages.logoutFailed; return false
     } finally { state.logoutBusy = false }
   }
+
+  // ---------- views and the address ----------
+  function applyRouteState(route: AdminRoute) {
+    state.view = route.view
+    // A search belongs to one site; arriving at another site starts without one.
+    if (route.site && route.site !== state.selectedSiteId && state.sites.some((site) => site.id === route.site)) {
+      state.selectedSiteId = route.site; state.query = ''; state.resultQuery = ''; state.selectedComment = null
+    }
+    if (route.view === 'comments') { state.status = route.status; state.sort = route.sort; state.page = route.page }
+  }
+  function loadView(view: MainView): Promise<unknown> {
+    if (view === 'comments') return loadComments()
+    if (view === 'notifications') return loadNotifications()
+    if (view === 'security') return loadCaptcha()
+    return Promise.resolve()
+  }
+  // Shows a view; settings are read again on every visit and test results belong to one visit.
+  function enterView(next: MainView): Promise<unknown> {
+    state.view = next
+    clearSaveErrors()
+    if (next === 'notifications') resetTests()
+    return next === 'sites' ? loadSites(false) : loadView(next)
+  }
   async function switchView(next: MainView) {
     if (next === state.view) return
-    state.view = next
-    if (next === 'comments') await loadComments()
-    else if (next === 'sites') await loadSites(false)
-    else if (next === 'security') await loadCaptcha()
-    else await loadNotifications()
+    const entering = enterView(next)
+    commitRoute('push')
+    await entering
   }
+  // Back and Forward: the address names the state to show.
+  async function applyRoute(route: AdminRoute) {
+    const before = { site: state.selectedSiteId, status: state.status, page: state.page, sort: state.sort }
+    const viewChanged = route.view !== state.view
+    applyRouteState(route)
+    if (viewChanged) { await enterView(route.view); return }
+    if (route.view !== 'comments') return
+    const pageChanged = state.page !== before.page
+    if (state.selectedSiteId !== before.site || state.status !== before.status || state.sort !== before.sort || pageChanged) {
+      if (await loadComments() && pageChanged) state.listScroll += 1
+    }
+  }
+  function attachRouter() {
+    routerAttached = true
+    return () => { routerAttached = false }
+  }
+
+  // ---------- unsaved changes ----------
   function setDirty(owner: MainView, dirty: boolean) {
     if (dirty) state.dirtyView = owner
     else if (state.dirtyView === owner) state.dirtyView = null
   }
-  function requestNavigation(action: () => void | Promise<unknown>) {
+  function registerForm(handlers: FormHandlers) {
+    formHandlers = handlers
+    return () => { if (formHandlers === handlers) formHandlers = null }
+  }
+  function saveNow() { formHandlers?.save() }
+  function requestNavigation(action: () => void | Promise<unknown>, options: NavigationOptions = {}) {
     if (!state.dirtyView) { void action(); return }
-    pendingNavigation = action
+    pendingNavigation = action; pendingCancel = options.onCancel ?? null
+    state.discardCopy = options.copy ?? ''
     state.discardRequested = true
   }
   function resolveNavigation(discard: boolean) {
     const action = pendingNavigation
-    pendingNavigation = null; state.discardRequested = false
-    if (discard && action) void action()
+    const cancel = pendingCancel
+    pendingNavigation = null; pendingCancel = null; state.discardRequested = false
+    if (discard && action) {
+      formHandlers?.discard()
+      void action()
+    } else if (!discard && action) cancel?.()
   }
+
+  // ---------- sites ----------
   async function loadSites(loadCommentsAfter = false) {
-    if (!state.authenticated || state.siteBusy) return
-    state.siteBusy = true; state.siteMessage = ''
+    if (!state.authenticated || state.sitesLoading) return
+    state.sitesLoading = true; state.siteMessage = ''
     try {
-      state.sites = await adminApi.listSites()
-      if (!state.sites.some((site) => site.id === state.selectedSiteId)) state.selectedSiteId = state.sites[0]?.id ?? ''
+      const sites = await adminApi.listSites()
+      if (!state.authenticated) return
+      state.sites = sites; state.sitesLoaded = true
+      const wanted = pendingRouteSite && sites.some((site) => site.id === pendingRouteSite) ? pendingRouteSite : null
+      pendingRouteSite = null
+      if (wanted) state.selectedSiteId = wanted
+      else if (!state.sites.some((site) => site.id === state.selectedSiteId)) state.selectedSiteId = state.sites[0]?.id ?? ''
       if (loadCommentsAfter && state.selectedSiteId) await loadComments()
     } catch (error) { fail(error, 'site') }
-    finally { state.siteBusy = false }
+    finally { state.sitesLoading = false }
   }
   async function saveSite(input: SiteWrite, creating: boolean) {
-    if (!state.authenticated || state.siteBusy) return null
-    state.siteBusy = true; state.siteMessage = ''
+    if (!state.authenticated || state.siteSaving) return null
+    state.siteSaving = true; state.siteSaveError = ''; state.siteConflict = false
     try {
       const saved = creating ? await adminApi.createSite(input) : await adminApi.updateSite(input)
       const index = state.sites.findIndex((site) => site.id === saved.id)
-      if (index >= 0) state.sites[index] = saved; else state.sites.push(saved)
-      state.sites = [...state.sites].sort((a, b) => (a.name || a.siteUrl).localeCompare(b.name || b.siteUrl, 'zh-CN'))
+      if (index >= 0) state.sites[index] = saved
+      else state.sites = [...state.sites, saved].sort(byId)
       state.selectedSiteId = saved.id; toast(creating ? messages.siteCreated : messages.siteUpdated)
+      commitRoute('replace')
       return saved
-    } catch (error) { fail(error, 'site'); return null }
-    finally { state.siteBusy = false }
+    } catch (error) {
+      // A site update answers 409 for a newer version; other 409s (a taken ID, a reserved origin) are plain failures.
+      const versionConflict = !creating && isConflict(error) && (error as ApiError).message.includes('其他会话')
+      const failure = saveFailure(error, versionConflict)
+      if (failure) { state.siteSaveError = failure.reason; state.siteConflict = failure.conflict }
+      return null
+    } finally { state.siteSaving = false }
   }
-  async function loadComments(announce = false, quiet = false, dim = false): Promise<void> {
-    if (!state.authenticated || !state.selectedSiteId) return
-    detailController?.abort(); ++detailGeneration; state.detailBusy = false
+
+  // ---------- comments ----------
+  // Resolves true once this load's answer is on screen.
+  async function loadComments(announce = false): Promise<boolean> {
+    if (!state.authenticated || !state.selectedSiteId) return false
     queueController?.abort(); queueController = new AbortController(); const generation = ++queueGeneration
-    state.queueBusy = true; state.queueQuiet = quiet || dim; state.queueDim = dim; state.queueMessage = ''; state.actionMessage = ''
+    state.queueBusy = true; state.queueMessage = ''; state.actionMessage = ''
     const query = state.query
     try {
       const result = await adminApi.listComments(state.selectedSiteId, state.status, state.page, state.pageSize, state.sort, query, queueController.signal)
-      if (generation !== queueGeneration) return
+      if (generation !== queueGeneration) return false
       if (!result.data.length && result.page > 1 && result.pageCount > 0 && result.page > result.pageCount) {
         // The last comment of the last page is gone: show the new last page rather than an empty one.
         state.page = result.pageCount
-        return await loadComments(announce, quiet, dim)
+        return await loadComments(announce)
       }
       state.comments = result.data; state.counts = result.counts; state.total = result.total; state.resultQuery = query
       state.page = result.pageCount === 0 ? 1 : result.page; state.pageSize = result.pageSize; state.pageCount = result.pageCount
-      const next = state.comments.find((item) => item.id === state.selectedComment?.id) ?? null
-      state.selectedComment = next; if (next) void loadDetail(next.id)
+      state.listShown = true
+      state.selectedComment = state.comments.find((item) => item.id === state.selectedComment?.id) ?? null
       if (announce) toast(messages.refreshed)
-    } catch (error) { if (generation === queueGeneration && !(error instanceof DOMException && error.name === 'AbortError')) fail(error, 'queue') }
-    finally { if (generation === queueGeneration) { state.queueBusy = false; state.queueQuiet = false; state.queueDim = false } }
+      return true
+    } catch (error) {
+      if (generation === queueGeneration && !isAbort(error)) { fail(error, 'queue'); state.listShown = false }
+      return false
+    } finally { if (generation === queueGeneration) state.queueBusy = false }
   }
-  async function loadDetail(id: number) {
-    detailController?.abort(); detailController = new AbortController(); const generation = ++detailGeneration; state.detailBusy = true
-    try {
-      const comment = await adminApi.getComment(state.selectedSiteId, id, detailController.signal)
-      if (generation === detailGeneration && state.selectedComment?.id === id) state.selectedComment = comment
-    } catch (error) { if (generation === detailGeneration && !(error instanceof DOMException && error.name === 'AbortError')) fail(error, 'action') }
-    finally { if (generation === detailGeneration) state.detailBusy = false }
+  // Switching site starts over: the first page of published comments, without a search.
+  async function selectSite(id: string) {
+    if (id === state.selectedSiteId) return
+    state.selectedSiteId = id; state.page = 1; state.selectedComment = null; state.query = ''; state.resultQuery = ''
+    if (state.view === 'comments') state.status = 'published'
+    commitRoute('push')
+    if (state.view === 'comments') await loadComments()
   }
-  // A search belongs to one site; switching site starts over.
-  async function selectSite(id: string) { state.selectedSiteId = id; state.page = 1; state.selectedComment = null; state.query = ''; state.resultQuery = ''; if (state.view === 'comments') await loadComments() }
-  async function selectStatus(next: CommentStatus) { state.status = next; state.page = 1; state.selectedComment = null; await loadComments() }
-  async function toggleSort() { state.sort = state.sort === 'oldest' ? 'newest' : 'oldest'; state.page = 1; await loadComments() }
+  // Switching status keeps the search.
+  async function selectStatus(next: CommentStatus) {
+    if (next === state.status) return
+    state.status = next; state.page = 1; state.selectedComment = null
+    commitRoute('push')
+    await loadComments()
+  }
+  async function setSort(next: 'oldest' | 'newest') {
+    if (next === state.sort) return
+    state.sort = next; state.page = 1
+    commitRoute('push')
+    await loadComments()
+  }
+  async function toggleSort() { await setSort(state.sort === 'oldest' ? 'newest' : 'oldest') }
   // Searching starts again from page 1 and keeps the current page, dimmed, until the results arrive.
-  // Resolves true once the results for this search are on screen.
+  // Resolves true once the results for this search are on screen. The search is never written to the address.
   async function searchComments(raw: string): Promise<boolean> {
     const next = normalizeCommentSearch(raw)
     if (next === state.query) return false
     state.query = next; state.page = 1; state.selectedComment = null
-    await loadComments(false, true, true)
+    commitRoute('replace')
+    await loadComments()
     return state.resultQuery === next && !state.queueMessage && !state.queueBusy
   }
-  async function selectPage(next: number) { if (next < 1 || next > state.pageCount) return; state.page = next; await loadComments() }
-  function selectComment(id: number) { const value = state.comments.find((item) => item.id === id); if (value) { state.selectedComment = value; void loadDetail(id) } }
+  async function selectPage(next: number) {
+    if (next < 1 || next > state.pageCount || next === state.page) return
+    state.page = next
+    commitRoute('push')
+    if (await loadComments()) state.listScroll += 1
+  }
+  function selectComment(id: number) {
+    const value = state.comments.find((item) => item.id === id)
+    if (value) state.selectedComment = value
+  }
   async function mutateCurrent(kind: 'tombstone' | 'permanent', id = state.selectedComment?.id, leave?: (id: number) => Promise<void>) {
     const target = state.selectedComment?.id === id ? state.selectedComment : state.comments.find((item) => item.id === id)
     if (!target || state.actionBusy) return false
@@ -298,65 +461,94 @@ export function createAdminStore() {
       if (state.selectedComment?.id === target.id) state.selectedComment = null
       // The faded comment keeps its place until the quiet reload swaps in the whole page at once,
       // so the page keeps its height and scroll position when the next page's comment moves up.
-      await loadComments(false, true); return true
-    } catch (error) { fail(error, 'action'); return false }
-    finally { state.actionBusy = false }
+      await loadComments(); return true
+    } catch (error) {
+      fail(error, 'action')
+      // The comment is gone or changed (it may have gained replies): read the page again so it shows the truth.
+      if (state.authenticated && error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+        const message = state.actionMessage
+        await loadComments()
+        state.actionMessage = message
+        if (!state.comments.some((item) => item.id === target.id)) toast(message)
+      }
+      return false
+    } finally { state.actionBusy = false }
   }
+
+  // ---------- notifications ----------
   async function loadNotifications() {
-    if (state.notificationBusy) return
-    state.notificationBusy = true; state.notificationMessage = ''
+    if (state.notificationLoading) return
+    state.notificationLoading = true; state.notificationMessage = ''
     try { state.notificationSettings = await adminApi.getNotifications() }
     catch (error) { fail(error, 'notification') }
-    finally { state.notificationBusy = false }
+    finally { state.notificationLoading = false }
   }
   async function saveEmail(settings: EmailNotificationSettings) {
-    state.notificationBusy = true
-    try { const saved = await adminApi.saveEmail(settings); if (state.notificationSettings) state.notificationSettings.email = saved; toast(messages.emailSaved); return saved }
-    catch (error) { fail(error, 'notification'); return null }
-    finally { state.notificationBusy = false }
+    state.notificationSaving = true; state.emailSaveError = ''
+    try {
+      const saved = await adminApi.saveEmail(settings)
+      if (state.notificationSettings) state.notificationSettings.email = saved
+      return saved
+    } catch (error) {
+      const failure = saveFailure(error, isConflict(error))
+      if (failure) { state.emailSaveError = failure.reason; if (failure.conflict) state.notificationConflict = true }
+      return null
+    } finally { state.notificationSaving = false }
   }
   async function saveTelegram(settings: TelegramNotificationSettings) {
-    state.notificationBusy = true
-    try { const saved = await adminApi.saveTelegram(settings); if (state.notificationSettings) state.notificationSettings.telegram = saved; toast(messages.telegramSaved); return saved }
-    catch (error) { fail(error, 'notification'); return null }
-    finally { state.notificationBusy = false }
+    state.notificationSaving = true; state.telegramSaveError = ''
+    try {
+      const saved = await adminApi.saveTelegram(settings)
+      if (state.notificationSettings) state.notificationSettings.telegram = saved
+      return saved
+    } catch (error) {
+      const failure = saveFailure(error, isConflict(error))
+      if (failure) { state.telegramSaveError = failure.reason; if (failure.conflict) state.notificationConflict = true }
+      return null
+    } finally { state.notificationSaving = false }
   }
   async function testEmail(settings: EmailNotificationSettings) {
-    state.notificationBusy = true; state.emailTestState = 'idle'; state.emailTestMessage = ''
+    if (state.emailTestState === 'pending') return
+    state.emailTestState = 'pending'; state.emailTestMessage = '正在发送…'
     try { await adminApi.testEmail(settings); state.emailTestState = 'success'; state.emailTestMessage = '测试邮件已发送' }
     catch (error) {
       if (error instanceof ApiError && error.status === 401) return clearSession(messages.sessionExpired)
       state.emailTestState = 'failure'; state.emailTestMessage = testFailureMessage(error, 'email')
     }
-    finally { state.notificationBusy = false }
   }
   async function testTelegram(settings: TelegramNotificationSettings) {
-    state.notificationBusy = true; state.telegramTestState = 'idle'; state.telegramTestMessage = ''
+    if (state.telegramTestState === 'pending') return
+    state.telegramTestState = 'pending'; state.telegramTestMessage = '正在发送…'
     try { await adminApi.testTelegram(settings); state.telegramTestState = 'success'; state.telegramTestMessage = '测试消息已发送' }
     catch (error) {
       if (error instanceof ApiError && error.status === 401) return clearSession(messages.sessionExpired)
       state.telegramTestState = 'failure'; state.telegramTestMessage = testFailureMessage(error, 'telegram')
     }
-    finally { state.notificationBusy = false }
   }
+
+  // ---------- security ----------
   async function loadCaptcha() {
-    if (state.captchaBusy) return
-    state.captchaBusy = true; state.captchaMessage = ''
+    if (state.captchaLoading) return
+    state.captchaLoading = true; state.captchaMessage = ''
     try { state.captchaSettings = await adminApi.getCaptcha() }
     catch (error) { fail(error, 'security') }
-    finally { state.captchaBusy = false }
+    finally { state.captchaLoading = false }
   }
   async function saveCaptcha(settings: CaptchaSettings) {
-    state.captchaBusy = true; state.captchaMessage = ''
+    if (state.captchaSaving) return null
+    state.captchaSaving = true; state.captchaSaveError = ''; state.captchaConflict = false
     try {
       const saved = await adminApi.saveCaptcha(settings)
       state.captchaSettings = saved
       toast(messages.captchaSaved)
       return saved
-    } catch (error) { fail(error, 'security'); return null }
-    finally { state.captchaBusy = false }
+    } catch (error) {
+      const failure = saveFailure(error, isConflict(error))
+      if (failure) { state.captchaSaveError = failure.reason; state.captchaConflict = failure.conflict }
+      return null
+    } finally { state.captchaSaving = false }
   }
-  return Object.assign(state, { login, completeInitialSetup, consumeCreateSiteRequest, logout, restoreSession, switchView, loadSites, saveSite, loadComments, loadDetail, selectSite, selectStatus, searchComments, toggleSort, selectPage, selectComment, mutateCurrent, loadNotifications, saveEmail, saveTelegram, testEmail, testTelegram, loadCaptcha, saveCaptcha, setDirty, requestNavigation, resolveNavigation })
+  return Object.assign(state, { login, completeInitialSetup, consumeCreateSiteRequest, requestCreateSite, logout, restoreSession, switchView, applyRoute, attachRouter, loadSites, saveSite, loadComments, selectSite, selectStatus, searchComments, setSort, toggleSort, selectPage, selectComment, mutateCurrent, loadNotifications, saveEmail, saveTelegram, testEmail, testTelegram, loadCaptcha, saveCaptcha, setDirty, registerForm, saveNow, requestNavigation, resolveNavigation, notify: toast })
 }
 
 export type AdminStore = ReturnType<typeof createAdminStore>
