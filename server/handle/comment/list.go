@@ -170,7 +170,7 @@ func GetComments(c *gin.Context) {
 			return err
 		}
 		if aroundMode {
-			if page, err = publicPageAround(db, siteID, key, sortOrder, children, uint(aroundID), pageSize); err != nil {
+			if page, err = publicPageAround(db, siteID, key, sortOrder, children, aroundID, pageSize); err != nil {
 				return err
 			}
 		}
@@ -378,11 +378,12 @@ func parseAround(c *gin.Context) (uint64, bool, error) {
 // publicPageAround returns the page, in the requested order, whose root thread
 // contains id. An id outside this site and page key falls back to page 1; the
 // caller sees it is missing from the returned data.
-func publicPageAround(db *gorm.DB, siteID, key, sortOrder string, children map[uint][]uint, id uint, pageSize int) (int, error) {
-	parents := make(map[uint]uint)
+func publicPageAround(db *gorm.DB, siteID, key, sortOrder string, children map[uint][]uint, id uint64, pageSize int) (int, error) {
+	// Widen stored IDs instead of narrowing the parsed one.
+	parents := make(map[uint64]uint64)
 	for parent, kids := range children {
 		for _, kid := range kids {
-			parents[kid] = parent
+			parents[uint64(kid)] = uint64(parent)
 		}
 	}
 	root := id
@@ -396,7 +397,7 @@ func publicPageAround(db *gorm.DB, siteID, key, sortOrder string, children map[u
 		}
 		root = parent
 	}
-	var rootIDs []uint
+	var rootIDs []uint64
 	if err := db.Model(&model.Comment{}).Where("site_id = ? AND mark = ? AND parent_id IS NULL", siteID, key).
 		Order(sortOrder).Limit(maxPublicCountNodes).Pluck("id", &rootIDs).Error; err != nil {
 		return 0, err
