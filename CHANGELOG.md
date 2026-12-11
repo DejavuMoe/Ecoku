@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-11
+
 ### 变更
 
 - 管理后台评论页：搜索框、排序和刷新并排放在「已发布 / 已删除」所在行的右侧，排序菜单展开时不再遮住搜索框；窄屏时三者位于状态标签下方的同一行。
@@ -883,4 +885,5 @@
 [0.6.3]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.3
 [0.6.4]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.4
 [0.6.5]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.5
-[Unreleased]: https://github.com/DejavuMoe/Ecoku/compare/v0.6.5...master
+[0.6.6]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.6
+[Unreleased]: https://github.com/DejavuMoe/Ecoku/compare/v0.6.6...master

@@ -11,7 +11,7 @@ titleTemplate: 自托管评论系统
 <div class="landing-wrap">
 <div>
 
-<a class="hero-pill" href="/self-hosting/upgrades/v0.6.5"><b>v0.6.5</b>评论链接直达所在页</a>
+<a class="hero-pill" href="/self-hosting/upgrades/v0.6.6"><b>v0.6.6</b>后台搜索与排序并排</a>
 
 <h1>给静态博客的自托管评论系统</h1>
 
@@ -63,7 +63,7 @@ titleTemplate: 自托管评论系统
 ```yaml [compose.yaml]
 services:
   ecoku:
-    image: "ghcr.io/dejavumoe/ecoku:v0.6.5"
+    image: "ghcr.io/dejavumoe/ecoku:v0.6.6"
     restart: unless-stopped
     ports:
       - "127.0.0.1:12123:12123"

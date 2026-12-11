@@ -11,7 +11,7 @@ titleTemplate: Self-hosted comments
 <div class="landing-wrap">
 <div>
 
-<a class="hero-pill" href="/en/self-hosting/upgrades/v0.6.5"><b>v0.6.5</b>Comment links open the right page</a>
+<a class="hero-pill" href="/en/self-hosting/upgrades/v0.6.6"><b>v0.6.6</b>Admin search and sort side by side</a>
 
 <h1>Self-hosted comments for static blogs</h1>
 
@@ -63,7 +63,7 @@ titleTemplate: Self-hosted comments
 ```yaml [compose.yaml]
 services:
   ecoku:
-    image: "ghcr.io/dejavumoe/ecoku:v0.6.5"
+    image: "ghcr.io/dejavumoe/ecoku:v0.6.6"
     restart: unless-stopped
     ports:
       - "127.0.0.1:12123:12123"
