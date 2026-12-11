@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-11
+
 ### 新增
 
 - 公开评论列表接口支持 `around=<评论 ID>`：返回这条评论所在讨论串的那一页，并在 `page` 中给出页码；评论不存在或不属于该页面时返回第 1 页。`around` 不能与 `page`、`parentId`、`afterId` 同时使用，否则返回 `400`。
@@ -872,4 +874,5 @@
 [0.6.2]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.2
 [0.6.3]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.3
 [0.6.4]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.4
-[Unreleased]: https://github.com/DejavuMoe/Ecoku/compare/v0.6.4...master
+[0.6.5]: https://github.com/DejavuMoe/Ecoku/releases/tag/v0.6.5
+[Unreleased]: https://github.com/DejavuMoe/Ecoku/compare/v0.6.5...master

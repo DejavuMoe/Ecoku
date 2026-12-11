@@ -11,7 +11,7 @@ titleTemplate: 自託管評論系統
 <div class="landing-wrap">
 <div>
 
-<a class="hero-pill" href="/zh-hant/self-hosting/upgrades/v0.6.4"><b>v0.6.4</b>後台評論支援搜尋</a>
+<a class="hero-pill" href="/zh-hant/self-hosting/upgrades/v0.6.5"><b>v0.6.5</b>評論連結直達所在頁</a>
 
 <h1>給靜態部落格的自託管評論系統</h1>
 
@@ -63,7 +63,7 @@ titleTemplate: 自託管評論系統
 ```yaml [compose.yaml]
 services:
   ecoku:
-    image: "ghcr.io/dejavumoe/ecoku:v0.6.4"
+    image: "ghcr.io/dejavumoe/ecoku:v0.6.5"
     restart: unless-stopped
     ports:
       - "127.0.0.1:12123:12123"
